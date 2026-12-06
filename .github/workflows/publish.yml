@@ -1,11 +1,17 @@
 name: Publish to npm
 
 # Manual, on purpose: click "Run workflow" on this page (Actions tab) whenever you want to
-# publish the current version of packages/scanner's package.json to npm as `nivoryn`.
-# Needs a repository secret named NPM_TOKEN (Settings -> Secrets and variables -> Actions ->
-# New repository secret), created from an npm Automation token.
-# `pnpm publish` rewrites workspace:* dependencies; --provenance links the package on npm to
-# this exact workflow run and commit.
+# release the current version of packages/scanner's package.json to npm as `nivoryn`.
+# Uses npm trusted publishing (OIDC): no npm token is stored in this repository. npm checks that
+# the upload comes from this exact workflow in nivoryn/nivoryn-scanner (configured once on
+# npmjs.com -> nivoryn -> Settings -> Trusted publisher). Every release gets npm provenance.
+#
+# Staged, not published: this workflow can only STAGE a version. Nobody can install it until a
+# maintainer approves it with 2FA (npmjs.com -> nivoryn -> Staged packages -> Approve, or
+# `npm stage approve <id>`). A compromised workflow or GitHub account can't ship a release alone.
+# The trusted publisher on npmjs.com allows `npm stage publish` only (publish and dist-tag off).
+#
+# `pnpm pack` rewrites workspace:* dependencies; `npm stage` needs npm >= 11.15.0, Node >= 22.14.
 on:
   workflow_dispatch: {}
 
@@ -27,8 +33,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r run build
       - run: npx vitest run
-      - run: pnpm publish --access public --no-git-checks --provenance
+      - run: pnpm pack
         working-directory: packages/scanner
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_PROVENANCE: "true"
+      - run: npm install -g npm@11.21.3
+      - run: npm stage publish ./nivoryn-*.tgz --access public --provenance
+        working-directory: packages/scanner
