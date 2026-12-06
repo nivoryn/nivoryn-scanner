@@ -72,20 +72,30 @@ function parseSource(entry: SourceText): ReturnType<typeof parseJsonDocument> | 
   if (entry.source.kind === "n8n-workflow") {
     if (outcome.ok && isN8nWorkflowData(outcome.doc.data)) return outcome;
     if (entry.probe) return "drop";
-    if (outcome.ok) {
-      const data = outcome.doc.data;
-      const looksLikeMcpConfig =
-        typeof data === "object" && data !== null && "mcpServers" in data;
-      return {
-        ok: false,
-        detail: looksLikeMcpConfig
-          ? "Not a recognised n8n workflow export (no nodes array). This looks like an MCP config instead -- scan it with --path <dir> (pointed at its folder), not --file, which only evaluates n8n exports. The file was not evaluated."
-          : "Not a recognised n8n workflow export (no nodes array). The file was not evaluated.",
-      };
-    }
-    return outcome;
+    return outcome.ok
+      ? {
+          ok: false,
+          detail:
+            "Not a recognised n8n workflow export (no nodes array). The file was not evaluated.",
+        }
+      : outcome;
   }
   return outcome;
+}
+
+/** Probed JSON in a dedicated workflow folder, or named like an n8n export, is reported when it fails. */
+function likelyWorkflowFile(displayPath: string): boolean {
+  const p = displayPath.replace(/\\/g, "/").toLowerCase();
+  return /(^|\/)(workflows|n8n|\.n8n)\//.test(p) || /(n8n|workflow)[^/]*\.json$/.test(p);
+}
+
+function isJsonText(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Pure evaluation: texts in, scan result out. Used for disk scans and in-memory (uploaded) files. */
@@ -94,11 +104,20 @@ export function evaluateSources(entries: SourceText[], ctx: EvaluateContext): Sc
   const documents: ParsedDocument[] = [];
   for (const entry of entries) {
     if (entry.failure) {
-      if (!entry.probe) sources.push({ ...entry.source, ...entry.failure });
+      if (!entry.probe || likelyWorkflowFile(entry.source.displayPath))
+        sources.push({ ...entry.source, ...entry.failure });
       continue;
     }
-    const outcome = parseSource(entry);
-    if (outcome === "drop") continue;
+    let outcome = parseSource(entry);
+    if (outcome === "drop") {
+      // A file in a workflow folder that is not valid JSON is almost certainly a broken export:
+      // report it instead of dropping it, so it cannot silently pass a CI gate.
+      if (!likelyWorkflowFile(entry.source.displayPath) || isJsonText(entry.text ?? "")) continue;
+      outcome = {
+        ok: false,
+        detail: "Invalid JSON in a workflow folder. The file was not evaluated.",
+      };
+    }
     if (outcome.ok) {
       documents.push(outcome.doc);
       sources.push({ ...entry.source, status: "parsed" });

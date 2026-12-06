@@ -1,0 +1,103 @@
+{
+ "name": "Formatting code between approval and send",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "x",
+    "authentication": "headerAuth"
+   },
+   "id": "n0",
+   "name": "Incoming request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   },
+   "id": "n2",
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    400,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "jsCode": "return items.map(i => ({json: {text: i.json.text.trim()}}));"
+   },
+   "id": "n3",
+   "name": "Format text",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "x"
+   },
+   "id": "n5",
+   "name": "Send formatted reply",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    1000,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Incoming request": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Format text",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Format text": {
+   "main": [
+    [
+     {
+      "node": "Send formatted reply",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

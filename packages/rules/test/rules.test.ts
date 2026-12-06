@@ -100,7 +100,15 @@ const POSITIVE: Case[] = [
     rule: "NIV-018",
     min: 3,
     severity: "HIGH",
-    titleIncludes: ["is not checked before", "may skip", "never reached"],
+    titleIncludes: [
+      "is not checked before",
+      "may skip",
+      "never reached",
+      '"Send to customer"',
+      '"Send formatted reply"',
+      '"Send if email"',
+      '"Send either way"',
+    ],
   },
   {
     fixture: "NIV-011-secrets/positive-n8n",

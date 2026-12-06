@@ -1,0 +1,132 @@
+{
+ "name": "Negated check, send on approved branch",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "x",
+    "authentication": "headerAuth"
+   },
+   "id": "n0",
+   "name": "Incoming request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   },
+   "id": "n2",
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    400,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.data.approved }}",
+       "rightValue": false,
+       "operator": {
+        "type": "boolean",
+        "operation": "false"
+       }
+      }
+     ]
+    }
+   },
+   "id": "n3",
+   "name": "Declined?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "x"
+   },
+   "id": "n5",
+   "name": "Send approved",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    1000,
+    0
+   ]
+  },
+  {
+   "parameters": {},
+   "id": "n4",
+   "name": "Notify declined",
+   "type": "n8n-nodes-base.noOp",
+   "typeVersion": 1,
+   "position": [
+    800,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Incoming request": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Declined?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Declined?": {
+   "main": [
+    [
+     {
+      "node": "Notify declined",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Send approved",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

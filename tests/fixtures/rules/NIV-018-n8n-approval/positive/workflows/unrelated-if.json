@@ -1,0 +1,115 @@
+{
+ "name": "Unrelated IF after approval",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "x",
+    "authentication": "headerAuth"
+   },
+   "id": "n0",
+   "name": "Incoming request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   },
+   "id": "n2",
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    400,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.email }}",
+       "rightValue": "",
+       "operator": {
+        "type": "string",
+        "operation": "notEmpty"
+       }
+      }
+     ]
+    }
+   },
+   "id": "n3",
+   "name": "Has email?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "x"
+   },
+   "id": "n5",
+   "name": "Send if email",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    1000,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Incoming request": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Has email?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Has email?": {
+   "main": [
+    [
+     {
+      "node": "Send if email",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  }
+ }
+}

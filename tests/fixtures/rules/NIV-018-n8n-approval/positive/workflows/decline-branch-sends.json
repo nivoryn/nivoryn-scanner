@@ -1,0 +1,132 @@
+{
+ "name": "Send on the decline branch",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "x",
+    "authentication": "headerAuth"
+   },
+   "id": "n0",
+   "name": "Incoming request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   },
+   "id": "n2",
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    400,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.data.approved }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true"
+       }
+      }
+     ]
+    }
+   },
+   "id": "n3",
+   "name": "Approved?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "x"
+   },
+   "id": "n5",
+   "name": "Send to customer",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 1,
+   "position": [
+    1000,
+    0
+   ]
+  },
+  {
+   "parameters": {},
+   "id": "n4",
+   "name": "Log",
+   "type": "n8n-nodes-base.noOp",
+   "typeVersion": 1,
+   "position": [
+    800,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Incoming request": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Approved?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved?": {
+   "main": [
+    [
+     {
+      "node": "Log",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Send to customer",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

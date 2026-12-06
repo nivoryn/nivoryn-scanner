@@ -67,6 +67,16 @@ function failOnExceeded(result: ScanResult, failOn: Severity | undefined): boole
   );
 }
 
+/** Why a CI gate cannot trust this result, or undefined if every discovered file was evaluated. */
+export function coverageGap(result: ScanResult): string | undefined {
+  const notEvaluated = result.sources.filter((s) => s.status !== "parsed").length;
+  if (notEvaluated > 0)
+    return `${notEvaluated} file${notEvaluated === 1 ? "" : "s"} could not be evaluated`;
+  if (!result.sources.some((s) => s.status === "parsed"))
+    return "no supported agent configuration was found, so nothing was checked";
+  return undefined;
+}
+
 export function buildProgram(
   io: CliIO = defaultIO,
   state: { exitCode: number } = { exitCode: 0 },
@@ -103,6 +113,11 @@ export function buildProgram(
         "exit with code 1 if a finding at or above this severity exists",
       ).choices(SEVERITIES.map((s) => s.toLowerCase())),
     )
+    .option(
+      "--allow-incomplete",
+      "with --fail-on: do not fail when a file could not be evaluated or no supported file was found",
+      false,
+    )
     .option("--verbose", "show evidence and remediation in terminal output", false)
     .option("--no-color", "disable colours")
     .action(
@@ -113,6 +128,7 @@ export function buildProgram(
         includeUserConfig: boolean;
         file?: string[];
         failOn?: string;
+        allowIncomplete: boolean;
         verbose: boolean;
         color: boolean;
       }) => {
@@ -132,6 +148,14 @@ export function buildProgram(
         );
         if (failOnExceeded(result, opts.failOn?.toUpperCase() as Severity | undefined))
           state.exitCode = 1;
+        // A gate must never pass because nothing was scanned (fail closed).
+        const gap = opts.failOn && !opts.allowIncomplete ? coverageGap(result) : undefined;
+        if (gap) {
+          io.stderr(
+            `nivoryn: --fail-on not satisfied: ${gap} (use --allow-incomplete to accept).\n`,
+          );
+          state.exitCode = 1;
+        }
       },
     );
 

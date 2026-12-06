@@ -33,12 +33,35 @@ export const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
     pattern: /(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s]+(@)/g,
   },
   { name: "URL credentials", pattern: /(https?:\/\/[^:\s/@]+:)[^@\s/]+(@)/g },
+  {
+    // mysql://, mongodb(+srv)://, redis(s)://, amqp://, mssql:// ... (postgres and http(s) above).
+    // redis://:password@host has an empty user part.
+    name: "Connection string password",
+    pattern:
+      /\b(?!(?:postgres(?:ql)?|https?):)([a-z][a-z0-9+.-]*:\/\/[^:\s/@]*:)(?![$%{])[^@\s/]+(@)/gi,
+  },
+  {
+    // mysql -pSECRET / mysqldump -pSECRET: the password is glued to -p (lowercase; -P is the port).
+    name: "MySQL command-line password",
+    pattern:
+      /(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlcheck|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)(?![$%{])[^\s"']+/g,
+  },
+  {
+    // curl -u user:SECRET / --user user:SECRET
+    name: "Command-line user:password",
+    pattern: /((?:^|\s)(?:-u|--user)\s+[^:\s"']+:)(?![$%{])[^\s"']+/g,
+  },
+  {
+    // DB_PASS=..., MYSQL_PASS=..., PASS=... (the generic assignment rule only knows "password")
+    name: "Password variable",
+    pattern: /(\b[A-Z0-9_]*PASS\s*=\s*)(?![$%{])[^\s"',}]+/g,
+  },
   { name: "Bearer token", pattern: /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi },
 ];
 
 /** Keys whose values should be treated as secrets regardless of content. */
 const SECRET_KEY_PATTERN =
-  /(api[-_]?key|apikey|secret|token|passw(or)?d|passwd|pwd|auth|credential|private[-_]?key|access[-_]?key|session|cookie|bearer|signing)/i;
+  /(api[-_]?key|apikey|secret|token|passw(or)?d|passwd|pwd|(?:^|[_-])pass$|auth|credential|private[-_]?key|access[-_]?key|session|cookie|bearer|signing)/i;
 
 export function isSecretLikeKey(key: string): boolean {
   return SECRET_KEY_PATTERN.test(key);
@@ -47,7 +70,7 @@ export function isSecretLikeKey(key: string): boolean {
 /** Returns the names of credential formats found in a value (never the value itself). */
 /** Text inside a matched "secret" that marks it as an example rather than a real credential. */
 const PLACEHOLDER_MATCH_RE =
-  /your|_here\b|here$|x{4,}|replace|insert|dummy|placeholder|<[^>]*>|username|@example\.(com|org|net)\b/i;
+  /your|_here\b|here$|x{4,}|replace|insert|dummy|placeholder|<[^>]*>|username|@example\.(com|org|net)\b|:(?:pass|password|pwd|secret|changeme)@/i;
 /** "Bearer authentication", "Bearer credentials": an English word after Bearer, not a token. */
 const PROSE_BEARER_RE = /^[Bb]earer\s+[a-z]+$/;
 

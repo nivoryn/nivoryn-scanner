@@ -9,6 +9,8 @@ export interface N8nNode {
   type: string;
   parameters: Record<string, unknown>;
   disabled: boolean;
+  /** The node's typeVersion, when the export has one. */
+  typeVersion?: number;
   path: PathSegment[];
   workflow: N8nWorkflow;
 }
@@ -20,6 +22,8 @@ export interface N8nWorkflow {
   nodes: N8nNode[];
   /** Edges: source node name -> connection type -> target node names. */
   connections: Record<string, Record<string, string[]>>;
+  /** Main edges per output index: source node name -> [output 0 targets, output 1 targets, ...]. */
+  mainOutputs: Record<string, string[][]>;
 }
 
 function looksLikeWorkflow(v: unknown): v is { nodes: unknown[] } {
@@ -56,6 +60,22 @@ function readConnections(raw: unknown): Record<string, Record<string, string[]>>
   return out;
 }
 
+function readMainOutputs(raw: unknown): Record<string, string[][]> {
+  const out: Record<string, string[][]> = {};
+  if (!isRecord(raw)) return out;
+  for (const [source, byType] of Object.entries(raw)) {
+    if (!isRecord(byType) || !Array.isArray(byType.main)) continue;
+    out[source] = byType.main.map((output) =>
+      Array.isArray(output)
+        ? output
+            .filter((c) => isRecord(c) && typeof c.node === "string")
+            .map((c) => String((c as Record<string, unknown>).node))
+        : [],
+    );
+  }
+  return out;
+}
+
 export function n8nWorkflowsOf(doc: ParsedDocument): N8nWorkflow[] {
   if (doc.source.kind !== "n8n-workflow") return [];
   const list: { value: unknown; path: PathSegment[] }[] = Array.isArray(doc.data)
@@ -73,6 +93,7 @@ export function n8nWorkflowsOf(doc: ParsedDocument): N8nWorkflow[] {
       path,
       nodes: [],
       connections: readConnections((value as Record<string, unknown>).connections),
+      mainOutputs: readMainOutputs((value as Record<string, unknown>).connections),
     };
     value.nodes.forEach((n, i) => {
       if (!isRecord(n) || typeof n.type !== "string") return;
@@ -81,6 +102,7 @@ export function n8nWorkflowsOf(doc: ParsedDocument): N8nWorkflow[] {
         type: n.type,
         parameters: isRecord(n.parameters) ? n.parameters : {},
         disabled: n.disabled === true,
+        typeVersion: typeof n.typeVersion === "number" ? n.typeVersion : undefined,
         path: [...path, "nodes", i],
         workflow: wf,
       });
@@ -92,6 +114,12 @@ export function n8nWorkflowsOf(doc: ParsedDocument): N8nWorkflow[] {
 
 export function activeNodes(wf: N8nWorkflow): N8nNode[] {
   return wf.nodes.filter((n) => !n.disabled);
+}
+
+/** Nodes that receive "ai_tool" connections: AI agents, LLM nodes with tools, MCP Server Triggers. */
+export function toolHosts(wf: N8nWorkflow): N8nNode[] {
+  const targets = new Set(Object.values(wf.connections).flatMap((byType) => byType.ai_tool ?? []));
+  return activeNodes(wf).filter((n) => targets.has(n.name));
 }
 
 /** Tool nodes attached to an AI agent via "ai_tool" connections (edges point tool -> agent). */

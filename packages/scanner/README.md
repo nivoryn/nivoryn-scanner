@@ -2,10 +2,10 @@
 
 **Every AI action must earn permission.**
 
-Local-first security scanner for AI agent configurations: Claude Code, Claude Desktop, MCP (`.mcp.json`, Cursor, VS Code, Windsurf, Gemini CLI, Roo, Kiro) and n8n workflow exports. It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets, unauthenticated n8n triggers, and more — and explains each one with evidence and a fix.
+Local-first security scanner for AI agent configurations: Claude Code, Claude Desktop and MCP (`.mcp.json`, Cursor, VS Code). It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets — and explains each one with evidence and a fix.
 
 - Runs locally. No telemetry, no network requests, no uploads.
-- Never executes MCP servers, n8n nodes or commands found in configuration.
+- Never executes MCP servers or commands found in configuration.
 - Never prints secret values.
 - Reads only documented file locations; user-level config is opt-in.
 
@@ -26,5 +26,7 @@ PDF output (`--format pdf`) needs a headless Chromium: install `playwright-core`
 ## Not a guarantee
 
 This is a static configuration review. A clean result means none of the specific patterns NIVORYN checks were found in the files it could read. It does not test runtime behaviour, server code, OAuth scopes or prompt-injection resilience. Every report lists what was not checked.
+
+Need a human-verified review for a client? See https://getnivoryn.com/security-review.
 
 License: Apache-2.0

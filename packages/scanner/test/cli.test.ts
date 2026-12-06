@@ -212,4 +212,55 @@ describe("redaction of rule text", () => {
     for (const out of [json, term])
       expect(out).not.toContain("nvx_synthetic_rule_token_0a9s8d7f6g");
   });
+
+  describe("--fail-on fails closed", () => {
+    it("fails when nothing supported was found, unless --allow-incomplete", async () => {
+      const empty = await mkdtemp(join(tmp, "empty-"));
+      await writeFile(join(empty, "README.md"), "# nothing here");
+      const r = await run(["scan", "--path", empty, "--no-color", "--fail-on", "high"]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("nothing was checked");
+      const ok = await run([
+        "scan",
+        "--path",
+        empty,
+        "--no-color",
+        "--fail-on",
+        "high",
+        "--allow-incomplete",
+      ]);
+      expect(ok.code).toBe(0);
+      const noGate = await run(["scan", "--path", empty, "--no-color"]);
+      expect(noGate.code).toBe(0);
+    });
+
+    it("reports a broken export in workflows/ instead of dropping it", async () => {
+      const dir = await mkdtemp(join(tmp, "broken-"));
+      const { mkdir } = await import("node:fs/promises");
+      await mkdir(join(dir, "workflows"));
+      await writeFile(join(dir, "workflows", "client-bot.json"), '{"nodes": [ {"type": ');
+      const r = await run([
+        "scan",
+        "--path",
+        dir,
+        "--no-color",
+        "--fail-on",
+        "high",
+        "--format",
+        "json",
+      ]);
+      expect(r.code).toBe(1);
+      const j = JSON.parse(r.stdout);
+      expect(j.complete).toBe(false);
+      expect(j.sources.some((s: { status: string }) => s.status === "parse_error")).toBe(true);
+    });
+
+    it("still ignores unrelated JSON at the project root", async () => {
+      const dir = await mkdtemp(join(tmp, "root-"));
+      await writeFile(join(dir, "data.json"), "{not json");
+      await writeFile(join(dir, ".mcp.json"), '{"mcpServers": {}}');
+      const r = await run(["scan", "--path", dir, "--no-color", "--fail-on", "high"]);
+      expect(r.code).toBe(0);
+    });
+  });
 });

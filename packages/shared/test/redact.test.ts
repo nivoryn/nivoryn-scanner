@@ -81,3 +81,50 @@ describe("helpers", () => {
     expect(looksLikeCredential("/usr/local/bin/something-long-1")).toBe(false);
   });
 });
+
+describe("command-line and non-Postgres passwords", () => {
+  const cases: [string, string, string][] = [
+    ["mysql -p", "mysql -u root -pHunter2Secret db", `mysql -u root -p${REDACTED} db`],
+    [
+      "mysqldump -p",
+      "mysqldump -uadmin -pS3cr3tValue shop",
+      `mysqldump -uadmin -p${REDACTED} shop`,
+    ],
+    [
+      "curl -u",
+      "curl -u admin:S3cr3tValue https://api.test",
+      `curl -u admin:${REDACTED} https://api.test`,
+    ],
+    ["DB_PASS", "DB_PASS=S3cr3tValue node app.js", `DB_PASS=${REDACTED} node app.js`],
+    ["mysql URI", "mysql://app:S3cr3tValue@db:3306/x", `mysql://app:${REDACTED}@db:3306/x`],
+    [
+      "mongodb+srv URI",
+      "mongodb+srv://app:S3cr3tValue@c0.mongodb.net",
+      `mongodb+srv://app:${REDACTED}@c0.mongodb.net`,
+    ],
+    ["redis empty user", "redis://:S3cr3tValue@cache:6379", `redis://:${REDACTED}@cache:6379`],
+  ];
+  it.each(cases)("redacts %s", (_n, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+    expect(redactText(input)).not.toContain("S3cr3tValue");
+    expect(redactText(input)).not.toContain("Hunter2Secret");
+  });
+
+  it("leaves ports, variable references and prompts alone", () => {
+    expect(redactText("mysql -h db -P3306 -p")).toBe("mysql -h db -P3306 -p");
+    expect(redactText("mysql -u root -p$MYSQL_PWD")).toBe("mysql -u root -p$MYSQL_PWD");
+    expect(redactText("ssh -p 2222 host")).toBe("ssh -p 2222 host");
+    expect(redactText("docker run -p 8080:80 img")).toBe("docker run -p 8080:80 img");
+    expect(redactText("DB_PASS=${DB_PASS}")).toBe("DB_PASS=${DB_PASS}");
+  });
+
+  it("detects the new formats as literal credentials, but not doc placeholders", () => {
+    expect(detectSecretFormats("mongodb://app:S3cr3tValue@db/x")).toContain(
+      "Connection string password",
+    );
+    expect(detectSecretFormats("mysql -u root -pHunter2Secret")).toContain(
+      "MySQL command-line password",
+    );
+    expect(detectSecretFormats("mongodb://user:password@localhost/x")).toEqual([]);
+  });
+});
