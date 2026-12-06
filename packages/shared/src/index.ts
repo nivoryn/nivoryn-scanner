@@ -2,6 +2,7 @@ export * from "./types";
 export * from "./redact";
 export * from "./ids";
 export * from "./schema";
+export * from "./fingerprint";
 
 export const REPORT_SCHEMA_VERSION = "1.0";
 export const BRAND = {

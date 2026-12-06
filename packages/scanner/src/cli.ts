@@ -19,7 +19,8 @@ import {
   PdfUnavailableError,
 } from "@nivoryn/report-engine";
 import { scan, ScanError } from "./scan";
-import { renderTerminal } from "./terminal";
+import { applyBaseline, loadBaseline } from "./baseline";
+import { printable, renderTerminal } from "./terminal";
 import { PROJECT_CANDIDATES, SUPPORTED_SOURCES_DESCRIPTION } from "./discovery";
 import { VERSION } from "./version";
 
@@ -75,7 +76,11 @@ async function emit(
 function failOnExceeded(result: ScanResult, failOn: Severity | undefined): boolean {
   if (!failOn) return false;
   return result.findings.some(
-    (f) => f.ruleId !== "NIV-000" && SEVERITY_RANK[f.severity] >= SEVERITY_RANK[failOn],
+    (f) =>
+      f.ruleId !== "NIV-000" &&
+      // With a baseline, only findings that are new since it count.
+      (!result.baseline || f.baselineState === "new") &&
+      SEVERITY_RANK[f.severity] >= SEVERITY_RANK[failOn],
   );
 }
 
@@ -130,6 +135,10 @@ export function buildProgram(
       "with --fail-on: do not fail when a file could not be evaluated or no supported file was found",
       false,
     )
+    .option(
+      "--baseline <file>",
+      "only report findings that are not in this earlier `nivoryn scan --format json` result; --fail-on then counts only new findings",
+    )
     .option("--verbose", "show evidence and remediation in terminal output", false)
     .option("--no-color", "disable colours")
     .action(
@@ -141,14 +150,27 @@ export function buildProgram(
         file?: string[];
         failOn?: string;
         allowIncomplete: boolean;
+        baseline?: string;
         verbose: boolean;
         color: boolean;
       }) => {
-        const result = await scan({
+        let result = await scan({
           path: opts.path,
           files: opts.file,
           includeUserConfig: opts.includeUserConfig,
         });
+        if (opts.baseline !== undefined) {
+          const base = await loadBaseline(opts.baseline);
+          if (base.tool.version !== VERSION)
+            io.stderr(
+              `nivoryn: baseline was made with nivoryn ${printable(base.tool.version)}; this is ${VERSION}. Findings whose wording changed are matched by rule, location and evidence.\n`,
+            );
+          if (base.project.name !== result.project.name)
+            io.stderr(
+              `nivoryn: baseline was made for project "${printable(base.project.name)}", this scan is of "${result.project.name}"; comparing anyway.\n`,
+            );
+          result = applyBaseline(result, base, opts.baseline);
+        }
         await emit(
           opts.format,
           result,
@@ -158,6 +180,12 @@ export function buildProgram(
           opts.color && !process.env.NO_COLOR,
           opts.verbose,
         );
+        if (result.baseline && opts.format !== "terminal") {
+          const b = result.baseline;
+          io.stderr(
+            `nivoryn: baseline ${b.path}: ${b.new} new, ${b.unchanged} unchanged, ${b.updated} updated, ${b.absent} fixed since the baseline.\n`,
+          );
+        }
         if (failOnExceeded(result, opts.failOn?.toUpperCase() as Severity | undefined))
           state.exitCode = 1;
         // A gate must never pass because nothing was scanned (fail closed).

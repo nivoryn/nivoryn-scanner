@@ -30,6 +30,7 @@ nivoryn scan --format html -o report.html
 nivoryn scan --format pdf          # needs a local Chromium (see below)
 nivoryn scan --include-user-config # also ~/.claude, Claude Desktop, Cursor, ...
 nivoryn scan --fail-on high        # CI: exit 1 if a HIGH or CRITICAL finding exists
+nivoryn scan --fail-on high --baseline nivoryn-baseline.json  # ... that is not in the baseline
 nivoryn scan --file path/to/workflow.json  # also scan an n8n export outside the project
 nivoryn rules                      # list every rule and the files it inspects
 nivoryn rules --json
@@ -37,7 +38,7 @@ nivoryn report --scan scan.json --format html -o report.html  # re-render a save
 nivoryn version
 ```
 
-Exit codes: `0` completed, `1` the `--fail-on` threshold was met, `2` the scan itself failed.
+Exit codes: `0` completed, `1` the `--fail-on` threshold was met, `2` the scan itself failed (including a missing or invalid `--baseline` file).
 
 PDF output (`--format pdf`) renders the HTML report in a headless Chromium. Install one with `npm i -g playwright-core && npx playwright install chromium`, point `NIVORYN_CHROMIUM_PATH` at an existing Chrome/Chromium, or just use `--format html` and your browser's Print → Save as PDF.
 
@@ -93,14 +94,14 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.1.3
+- uses: nivoryn/nivoryn-scanner@v0.1.4
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Runs `npx nivoryn@0.1.3 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
+Runs `npx nivoryn@0.1.4 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
 step must run first. See `action.yml` for every input.
 
 ### Findings in GitHub code scanning (SARIF)
@@ -114,7 +115,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: nivoryn/nivoryn-scanner@v0.1.3
+  - uses: nivoryn/nivoryn-scanner@v0.1.4
     with:
       format: sarif
       output: nivoryn.sarif
@@ -127,6 +128,46 @@ steps:
 Only findings in files inside the repository are uploaded. Findings in user-level configuration
 (`~/.claude`, Claude Desktop) are counted in a tool notification instead.
 
+### Adopting in an existing project: baseline
+
+A project that already has findings can turn on `fail-on` today and fail only on findings that are
+new. Save the current findings once, from a clean checkout of the default branch, and commit the
+file:
+
+```bash
+git clone https://github.com/OWNER/REPO.git /tmp/REPO   # a clean checkout of the default branch
+(cd /tmp/REPO && npx nivoryn@0.1.4 scan --format json -o nivoryn-baseline.json)
+cp /tmp/REPO/nivoryn-baseline.json . && git add nivoryn-baseline.json
+```
+
+Do not make the baseline in your usual working tree. The scan also reads local, usually gitignored
+files such as `.claude/settings.local.json`, and their findings would then pass the build if that
+file is ever committed. (Generating the baseline in a CI job on the default branch works too.)
+
+```yaml
+- uses: nivoryn/nivoryn-scanner@v0.1.4
+  with:
+    fail-on: high
+    baseline: nivoryn-baseline.json # relative to the repository root
+```
+
+(Locally: `nivoryn scan --fail-on high --baseline nivoryn-baseline.json`.)
+
+- A finding counts as already known (`unchanged`) when the same rule reports the same title in the
+  same file, at the same location or at one shifted because an entry before it was added or
+  removed. With a baseline from another nivoryn version, a finding whose title was reworded is
+  `updated` if its rule, location and evidence are the same and it is not more severe; it does not
+  fail the build. Everything else is new, including a finding that became more severe and a
+  different value in the place of a baselined one (`Bash(rm:*)` where `Bash(python3:*)` was).
+- **Review changes to the baseline file like code.** Whatever is in it no longer fails the build, so
+  regenerating it accepts every current finding.
+- After upgrading nivoryn, regenerate the baseline if many findings show as `updated`.
+- A file that cannot be evaluated still fails `fail-on`, baseline or not.
+- The terminal report lists only new findings (`--verbose` shows the rest). JSON marks each finding
+  with `baselineState`. SARIF results carry `baselineState` (`new`, `unchanged`, `updated`), and fixed
+  findings are not uploaded. GitHub code scanning does not read `baselineState`, so the Security tab
+  still shows every uploaded finding as an alert; the build fails only on new ones.
+
 ## Use as a pre-commit hook
 
 Catch a literal credential or an unpinned package before it's ever committed, not after it's public.
@@ -135,7 +176,7 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.1.3 scan --path . --fail-on high
+npx nivoryn@0.1.4 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`

@@ -4,6 +4,13 @@ import { BRAND, SEVERITIES } from "@nivoryn/shared";
 
 type Colors = ReturnType<typeof pc.createColors>;
 
+/** A string read from a file, safe to print: no control characters (terminal escapes), bounded. */
+export function printable(text: string, max = 120): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
 export function renderTerminal(
   scan: ScanResult,
   opts: { color?: boolean; verbose?: boolean } = {},
@@ -36,6 +43,17 @@ export function renderTerminal(
   lines.push(
     `  ${c.gray("Scope     ")}  ${scan.scope.includeUserConfig ? "project + user configuration" : "project configuration only"}`,
   );
+  const b = scan.baseline;
+  if (b) {
+    const origin = c.gray(`(${printable(b.assessmentId)}, nivoryn ${printable(b.toolVersion)})`);
+    const counts = [
+      `${b.new} new`,
+      `${b.unchanged} unchanged`,
+      `${b.updated} updated`,
+      `${b.absent} fixed`,
+    ].join(c.gray(" · "));
+    lines.push(`  ${c.gray("Baseline  ")}  ${printable(b.path, 200)} ${origin}: ${counts}`);
+  }
   lines.push("");
 
   if (scan.sources.length === 0) {
@@ -56,20 +74,31 @@ export function renderTerminal(
   lines.push("");
 
   const findings = scan.findings.filter((f) => f.ruleId !== "NIV-000");
+  // With a baseline, findings already in it are listed only with --verbose.
+  const listed = b && !opts.verbose ? findings.filter((f) => f.baselineState === "new") : findings;
+  const hidden = findings.length - listed.length;
   if (findings.length === 0) {
     lines.push(
       `  ${c.green("No supported rule matched.")} ${c.gray("This does not mean the agent is secure — see `nivoryn rules` for what is checked.")}`,
     );
   } else {
     lines.push(`  ${c.bold("Findings")}`);
-    for (const f of findings) {
+    if (b && !findings.some((f) => f.baselineState === "new"))
+      lines.push(`   ${c.green("No new findings since the baseline.")}`);
+    for (const f of listed) {
       const tag =
         f.method === "heuristic"
           ? c.gray(" [heuristic]")
           : f.method === "manual_review"
             ? c.gray(" [manual review]")
             : "";
-      lines.push(`   ${sev(f.severity)} ${c.gray(f.id)} ${f.title}${tag}`);
+      const known =
+        f.baselineState === "unchanged"
+          ? c.gray(" [baseline]")
+          : f.baselineState === "updated"
+            ? c.gray(" [baseline, updated]")
+            : "";
+      lines.push(`   ${sev(f.severity)} ${c.gray(f.id)} ${f.title}${tag}${known}`);
       const e = f.evidence[0];
       if (e)
         lines.push(`            ${c.gray(`${f.ruleId} · ${e.file}${e.line ? `:${e.line}` : ""}`)}`);
@@ -78,6 +107,10 @@ export function renderTerminal(
         lines.push(`            ${c.cyan("Fix:")} ${f.remediation}`);
       }
     }
+    if (hidden > 0)
+      lines.push(
+        `   ${c.gray(`${hidden} finding${hidden === 1 ? "" : "s"} already in the baseline (unchanged or updated) ${hidden === 1 ? "is" : "are"} hidden; --verbose shows them.`)}`,
+      );
   }
   lines.push("");
   const counts = SEVERITIES.map((s) => `${s} ${scan.summary.counts[s]}`).join(c.gray("  ·  "));

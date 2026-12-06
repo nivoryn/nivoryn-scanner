@@ -294,7 +294,7 @@ const n8nApprovalGap = defineRule({
     appliesTo: ["n8n-workflow"],
     description:
       "An n8n workflow has a human-approval step, but it does not actually gate the action: the answer is never checked, another route skips it, it is never reached, or the AI decides whether to ask.",
-    risk: "The workflow looks reviewed, so nobody checks further, while emails, posts or record changes still go out without a human saying yes. In public n8n templates about 1 in 4 approval steps had one of these gaps.",
+    risk: "The workflow looks reviewed, so nobody checks further, while emails, posts or record changes still go out without a human saying yes.",
     remediation:
       "Put an IF on the approval result (data.approved) and connect actions to its true branch only; make sure every route from a trigger to the action passes the approval; for agent tools use a human-in-the-loop tool node around each risky tool instead of an approval tool the model may skip.",
   },

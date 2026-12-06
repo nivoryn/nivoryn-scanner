@@ -26,10 +26,14 @@ inputs:
     description: "Also scan user-level configuration (Claude Code, Claude Desktop, Cursor) on the runner."
     required: false
     default: "false"
+  baseline:
+    description: "Path to a baseline made with `nivoryn scan --format json -o <file>`. Only findings that are not in it fail the build. Leave empty to compare with nothing."
+    required: false
+    default: ""
   version:
     description: "nivoryn npm version to run. Defaults to the version this action release was tested with."
     required: false
-    default: "0.1.3"
+    default: "0.1.4"
 
 runs:
   using: "composite"
@@ -49,11 +53,12 @@ runs:
         NIVORYN_FAIL_ON: ${{ inputs.fail-on }}
         NIVORYN_OUTPUT: ${{ inputs.output }}
         NIVORYN_USER_CONFIG: ${{ inputs.include-user-config }}
+        NIVORYN_BASELINE: ${{ inputs.baseline }}
         NIVORYN_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
         if ! [[ "$NIVORYN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-          echo "nivoryn: 'version' must be an exact version such as 0.1.3, got '$NIVORYN_VERSION'" >&2
+          echo "nivoryn: 'version' must be an exact version such as 0.1.4, got '$NIVORYN_VERSION'" >&2
           exit 2
         fi
         args=(scan --path "$NIVORYN_PATH" --format "$NIVORYN_FORMAT")
@@ -65,5 +70,8 @@ runs:
         fi
         if [ "$NIVORYN_USER_CONFIG" = "true" ]; then
           args+=(--include-user-config)
+        fi
+        if [ -n "$NIVORYN_BASELINE" ]; then
+          args+=(--baseline "$NIVORYN_BASELINE")
         fi
         npx --yes "nivoryn@${NIVORYN_VERSION}" "${args[@]}"

@@ -1,4 +1,16 @@
-import type { Finding, RuleMetadata, ScanResult, Severity } from "@nivoryn/shared";
+import {
+  findingFingerprint,
+  isProjectPath,
+  primaryEvidence,
+  type BaselineState,
+  type Finding,
+  type RuleMetadata,
+  type ScanResult,
+  type Severity,
+} from "@nivoryn/shared";
+
+/** Kept here so imports from @nivoryn/report-engine written for 0.1.3 keep working. */
+export { isProjectPath };
 
 /**
  * SARIF 2.1.0 export, for GitHub code scanning (Security tab, pull request annotations) and any
@@ -26,21 +38,6 @@ const SECURITY_SEVERITY: Record<Severity, string> = {
 
 const DOCS = "https://getnivoryn.com/docs";
 
-/** True for a project-relative display path (not "~/...", not absolute). */
-export function isProjectPath(file: string): boolean {
-  return !file.startsWith("~") && !file.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(file);
-}
-
-/** FNV-1a 64-bit, hex. Stable across runs and platforms; no Node crypto needed. */
-function fingerprint(text: string): string {
-  let h = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(text)) {
-    h ^= BigInt(byte);
-    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
-  return h.toString(16).padStart(16, "0");
-}
-
 function ruleDescriptor(meta: RuleMetadata) {
   return {
     id: meta.id,
@@ -61,12 +58,17 @@ function ruleDescriptor(meta: RuleMetadata) {
   };
 }
 
-function result(f: Finding, ruleIndex: number) {
-  const ev = f.evidence.find((e) => isProjectPath(e.file))!;
+function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
+  // Only called for findings with evidence in a project file, so this is that evidence.
+  const ev = primaryEvidence(f)!;
   return {
     ruleId: f.ruleId,
     ruleIndex,
     level: LEVEL[f.severity],
+    // Only when a baseline was applied, so output without --baseline is unchanged from 0.1.3.
+    // Never "absent": GitHub would raise a fixed finding as an alert. A finding the baseline did
+    // not classify counts as new (fail closed).
+    ...(withBaseline ? { baselineState: (f.baselineState ?? "new") satisfies BaselineState } : {}),
     message: { text: `${f.title}\n\nFix: ${f.remediation}` },
     locations: [
       {
@@ -77,7 +79,7 @@ function result(f: Finding, ruleIndex: number) {
       },
     ],
     partialFingerprints: {
-      "nivoryn/v1": fingerprint([f.ruleId, ev.file, ev.pointer ?? "", f.title].join("\u0000")),
+      "nivoryn/v1": findingFingerprint(f),
     },
     properties: {
       severity: f.severity,
@@ -134,7 +136,7 @@ export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
             toolExecutionNotifications: notifications,
           },
         ],
-        results: inProject.map((f) => result(f, ruleIndex.get(f.ruleId)!)),
+        results: inProject.map((f) => result(f, ruleIndex.get(f.ruleId)!, !!scan.baseline)),
         properties: {
           assessmentId: scan.assessmentId,
           complete: scan.complete,

@@ -33,6 +33,7 @@ export const findingSchema = z.object({
   verification,
   reviewerNote: z.string().optional(),
   server: z.string().optional(),
+  baselineState: z.enum(["new", "unchanged", "updated"]).optional(),
 });
 
 export const scanResultSchema = z.object({
@@ -70,6 +71,18 @@ export const scanResultSchema = z.object({
   }),
   notChecked: z.array(z.string()),
   limitations: z.array(z.string()),
+  baseline: z
+    .object({
+      path: z.string(),
+      assessmentId: z.string(),
+      toolVersion: z.string(),
+      createdAt: z.string(),
+      new: z.number(),
+      unchanged: z.number(),
+      updated: z.number(),
+      absent: z.number(),
+    })
+    .optional(),
 });
 
 export const reviewAnnotationsSchema = z.object({

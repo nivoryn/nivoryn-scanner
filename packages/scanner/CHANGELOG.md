@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.1.4 (December 2026)
+
+- **Baselines: fail CI only on new findings.** `nivoryn scan --baseline <file>` compares the scan
+  with an earlier `nivoryn scan --format json -o <file>` result, so an existing project can adopt
+  `--fail-on` without fixing every finding first. Each finding is marked:
+  - `unchanged`: the same rule reports the same title in the same file as a baseline finding, at the
+    same location (JSON pointer) or, after an entry before it was added or removed, at a shifted
+    one (`/permissions/allow/3` becoming `/permissions/allow/2`, an n8n node index moving).
+  - `updated`: only with a baseline from another nivoryn version: same rule, file, location and
+    evidence as a baseline finding, a different title (the scanner's wording changed), and not
+    more severe. Findings without a location are never matched this way.
+  - `new`: everything else. That includes a finding that became more severe (fail closed) and a
+    different value in the place of a baselined one, such as `Bash(rm:*)` replacing
+    `Bash(python3:*)` in the same allow-list slot: within one version a different title at the same
+    place means a different configured value, never a rewording.
+  - Duplicates count: two identical findings against one in the baseline are one unchanged and one
+    new. The result does not depend on the order of findings. "Configuration not evaluated"
+    diagnostics (NIV-000) are not compared.
+- **`--fail-on` with a baseline counts only new findings.** A file that cannot be evaluated still
+  fails the gate, baseline or not (`--allow-incomplete` as before).
+- **Exit codes:** a baseline that is missing (including an empty `--baseline ""`), unreadable,
+  larger than 50 MB, not valid JSON (or UTF-16, as a PowerShell `>` redirect writes it) or not a
+  NIVORYN scan result stops the scan with exit code 2 and says which file and what is wrong, without
+  printing its contents. A baseline from another nivoryn version or another project only adds a
+  note on stderr.
+- **Output:** JSON keeps every finding, adds `baselineState` to each finding except NIV-000
+  diagnostics, and adds a `baseline` summary (new, unchanged, updated, and baseline findings no
+  longer present). SARIF results carry `baselineState` (`new`, `unchanged` or `updated`) for tools
+  that read it. GitHub code scanning does not use this property, so findings already in the
+  baseline still show as alerts there. Fixed findings are never written as `absent` results.
+  Without `--baseline`, SARIF output is unchanged, fingerprints included. The terminal report shows
+  a `Baseline` line and lists only new findings (`--verbose` also lists the others, tagged
+  `[baseline]`); summary counts still cover every finding. Other formats print a one-line
+  comparison on stderr. HTML and PDF reports are unchanged.
+- **Report schema:** `baselineState` and `baseline` are optional additions; reports from 0.1.1 to
+  0.1.3 still validate and work as baselines. The schema version stays 1.0.
+- **GitHub Action:** new `baseline` input (passed to the scan as an environment variable, like the
+  other inputs). The action runs `nivoryn@0.1.4` by default.
+- **Rule text corrected (NIV-018).** The risk text no longer says that "about 1 in 4 approval steps"
+  in public n8n templates had one of these gaps. Our own audit could not reproduce that figure, so
+  it is removed. What the rule detects is unchanged.
+
 ## 0.1.3 (December 2026)
 
 - **SARIF output.** `--format sarif` (also in `nivoryn report`) writes SARIF 2.1.0 for GitHub code

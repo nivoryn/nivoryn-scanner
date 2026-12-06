@@ -65,6 +65,32 @@ export interface Evidence {
   snippet: string;
 }
 
+/**
+ * How a finding compares with a baseline scan (`nivoryn scan --baseline`).
+ * - new: not in the baseline (or more severe than its baseline match). Only these fail --fail-on.
+ * - unchanged: the same rule and title in the same file is in the baseline, at the same location
+ *   or at one shifted because an entry before it was added or removed.
+ * - updated: only with a baseline from another nivoryn version: same rule, location and evidence
+ *   as a baseline finding, different wording, not more severe.
+ */
+export type BaselineState = "new" | "unchanged" | "updated";
+
+/** Summary of the comparison with a baseline scan. Present only when a baseline was applied. */
+export interface BaselineSummary {
+  /** The baseline file as given on the command line. */
+  path: string;
+  assessmentId: string;
+  /** nivoryn version that produced the baseline. */
+  toolVersion: string;
+  /** When the baseline scan ran (ISO 8601). */
+  createdAt: string;
+  new: number;
+  unchanged: number;
+  updated: number;
+  /** Baseline findings not found in this scan (fixed or removed since). */
+  absent: number;
+}
+
 export interface Finding {
   /** Stable per-report identifier, e.g. "F-001". */
   id: string;
@@ -83,6 +109,8 @@ export interface Finding {
   reviewerNote?: string;
   /** Optional MCP server name the finding relates to. */
   server?: string;
+  /** Set on every finding except NIV-000 diagnostics when the scan was compared with a baseline. */
+  baselineState?: BaselineState;
 }
 
 export interface RuleMetadata {
@@ -132,6 +160,8 @@ export interface ScanResult {
   summary: ScanSummary;
   notChecked: string[];
   limitations: string[];
+  /** Present only when the scan was compared with a baseline (`nivoryn scan --baseline`). */
+  baseline?: BaselineSummary;
 }
 
 /** Optional human review layer merged on top of a scan to produce a client report. */
