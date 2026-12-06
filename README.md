@@ -44,36 +44,36 @@ PDF output (`--format pdf`) renders the HTML report in a headless Chromium. Inst
 
 The scanner never crawls your disk. It checks these explicit locations only, and reports each one as evaluated, invalid or unreadable:
 
-| Product | Files |
-|---|---|
-| Claude Code (project) | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.claude/agents/*.md` |
-| Claude Code (user, opt-in) | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/agents/*.md` |
-| Claude Desktop | `claude_desktop_config.json` (project copy); OS-standard location with `--include-user-config` |
-| Generic MCP | `mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json` (user, opt-in: `~/.cursor/mcp.json`, `~/.gemini/settings.json`, `~/.codeium/windsurf/mcp_config.json`) |
-| n8n | Exported workflow JSON in the project root, `workflows/`, `n8n/`, `.n8n/` (one level deep), or files passed with `--file` |
+| Product                    | Files                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude Code (project)      | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.claude/agents/*.md`                                                                                                                                     |
+| Claude Code (user, opt-in) | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/agents/*.md`                                                                                                                                                           |
+| Claude Desktop             | `claude_desktop_config.json` (project copy); OS-standard location with `--include-user-config`                                                                                                                                 |
+| Generic MCP                | `mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json` (user, opt-in: `~/.cursor/mcp.json`, `~/.gemini/settings.json`, `~/.codeium/windsurf/mcp_config.json`) |
+| n8n                        | Exported workflow JSON in the project root, `workflows/`, `n8n/`, `.n8n/` (one level deep), or files passed with `--file`                                                                                                      |
 
 ## Rules
 
-| Rule | Name | Default severity | Method |
-|---|---|---|---|
-| NIV-001 | Unrestricted shell execution | CRITICAL | static |
-| NIV-002 | Human approval disabled | CRITICAL | static |
-| NIV-003 | Broad filesystem access | HIGH | static |
-| NIV-004 | Access to sensitive credential paths | HIGH | static |
-| NIV-005 | Unrestricted network access | MEDIUM | static |
-| NIV-006 | Unpinned external package execution | MEDIUM | static |
-| NIV-007 | Risky MCP server launch configuration | HIGH | static |
-| NIV-008 | Missing tool restrictions | MEDIUM | static |
-| NIV-009 | Sensitive actions run without human approval | MEDIUM | static |
-| NIV-010 | Dangerous command permissions | HIGH | static |
-| NIV-011 | Potentially exposed secrets | HIGH | static |
-| NIV-012 | Insecure remote transport and unverified authorization | HIGH | static |
-| NIV-013 | Automatic hook commands | INFO | manual review |
-| NIV-014 | Secret files are not explicitly denied | LOW | heuristic |
-| NIV-015 | n8n command and code execution | HIGH | static |
-| NIV-016 | n8n unauthenticated trigger | MEDIUM | static |
-| NIV-017 | n8n agent tools with side effects | MEDIUM | heuristic |
-| NIV-018 | n8n approval step that doesn't stop the action | MEDIUM | heuristic |
+| Rule    | Name                                                   | Default severity | Method        |
+| ------- | ------------------------------------------------------ | ---------------- | ------------- |
+| NIV-001 | Unrestricted shell execution                           | CRITICAL         | static        |
+| NIV-002 | Human approval disabled                                | CRITICAL         | static        |
+| NIV-003 | Broad filesystem access                                | HIGH             | static        |
+| NIV-004 | Access to sensitive credential paths                   | HIGH             | static        |
+| NIV-005 | Unrestricted network access                            | MEDIUM           | static        |
+| NIV-006 | Unpinned external package execution                    | MEDIUM           | static        |
+| NIV-007 | Risky MCP server launch configuration                  | HIGH             | static        |
+| NIV-008 | Missing tool restrictions                              | MEDIUM           | static        |
+| NIV-009 | Sensitive actions run without human approval           | MEDIUM           | static        |
+| NIV-010 | Dangerous command permissions                          | HIGH             | static        |
+| NIV-011 | Potentially exposed secrets                            | HIGH             | static        |
+| NIV-012 | Insecure remote transport and unverified authorization | HIGH             | static        |
+| NIV-013 | Automatic hook commands                                | INFO             | manual review |
+| NIV-014 | Secret files are not explicitly denied                 | LOW              | heuristic     |
+| NIV-015 | n8n command and code execution                         | HIGH             | static        |
+| NIV-016 | n8n unauthenticated trigger                            | MEDIUM           | static        |
+| NIV-017 | n8n agent tools with side effects                      | MEDIUM           | heuristic     |
+| NIV-018 | n8n approval step that doesn't stop the action         | MEDIUM           | heuristic     |
 
 Run `nivoryn rules` for the full description, risk explanation and remediation for each rule, exactly as shipped in [`packages/rules`](packages/rules/src/rules).
 
@@ -92,14 +92,14 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@main # pin to a release tag once one exists
+- uses: nivoryn/nivoryn-scanner@v0.1.2
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Runs `npx nivoryn@latest scan` under the hood with the inputs above, so a workflow's own `checkout`
+Runs `npx nivoryn@0.1.2 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
 step must run first. See `action.yml` for every input.
 
 ## Use as a pre-commit hook
@@ -110,11 +110,11 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@latest scan --path . --fail-on high
+npx nivoryn@0.1.2 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
-is for pointing at *extra* files outside the scanned directory (e.g. an n8n export living elsewhere),
+is for pointing at _extra_ files outside the scanned directory (e.g. an n8n export living elsewhere),
 not an alternate way to target a single MCP config.
 
 ## Development

@@ -1,5 +1,5 @@
 name: "Nivoryn AI Agent Security Scan"
-description: "Scan AI agent configurations (Claude Code, Claude Desktop, MCP, n8n) for risky permissions and fail the build above a chosen severity."
+description: "Scan AI agent configs (Claude Code, Claude Desktop, MCP, n8n) for risky permissions and fail CI above a chosen severity."
 author: "Nivoryn"
 branding:
   icon: "shield"
@@ -27,9 +27,9 @@ inputs:
     required: false
     default: "false"
   version:
-    description: "nivoryn npm version or dist-tag to run via npx."
+    description: "nivoryn npm version to run. Defaults to the version this action release was tested with."
     required: false
-    default: "latest"
+    default: "0.1.2"
 
 runs:
   using: "composite"
@@ -37,20 +37,33 @@ runs:
     - name: Set up Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: "20"
+        node-version: "22"
 
+    # Inputs are passed as environment variables, never interpolated into the script, so a
+    # crafted input value cannot inject shell commands.
     - name: Run nivoryn scan
       shell: bash
+      env:
+        NIVORYN_PATH: ${{ inputs.path }}
+        NIVORYN_FORMAT: ${{ inputs.format }}
+        NIVORYN_FAIL_ON: ${{ inputs.fail-on }}
+        NIVORYN_OUTPUT: ${{ inputs.output }}
+        NIVORYN_USER_CONFIG: ${{ inputs.include-user-config }}
+        NIVORYN_VERSION: ${{ inputs.version }}
       run: |
-        set -e
-        args=(scan --path "${{ inputs.path }}" --format "${{ inputs.format }}")
-        if [ -n "${{ inputs.fail-on }}" ]; then
-          args+=(--fail-on "${{ inputs.fail-on }}")
+        set -euo pipefail
+        if ! [[ "$NIVORYN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+          echo "nivoryn: 'version' must be an exact version such as 0.1.2, got '$NIVORYN_VERSION'" >&2
+          exit 2
         fi
-        if [ -n "${{ inputs.output }}" ]; then
-          args+=(--output "${{ inputs.output }}")
+        args=(scan --path "$NIVORYN_PATH" --format "$NIVORYN_FORMAT")
+        if [ -n "$NIVORYN_FAIL_ON" ]; then
+          args+=(--fail-on "$NIVORYN_FAIL_ON")
         fi
-        if [ "${{ inputs.include-user-config }}" = "true" ]; then
+        if [ -n "$NIVORYN_OUTPUT" ]; then
+          args+=(--output "$NIVORYN_OUTPUT")
+        fi
+        if [ "$NIVORYN_USER_CONFIG" = "true" ]; then
           args+=(--include-user-config)
         fi
-        npx --yes "nivoryn@${{ inputs.version }}" "${args[@]}"
+        npx --yes "nivoryn@${NIVORYN_VERSION}" "${args[@]}"

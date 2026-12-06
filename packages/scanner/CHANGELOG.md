@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2 (December 2026)
+
+Packaging and GitHub Action hardening. No change to scan results.
+
+- **GitHub Action:** inputs reach the scan step as environment variables instead of being pasted into
+  the shell script, so a crafted input cannot run commands. The action now runs the npm version it
+  was released with (`0.1.2`) instead of `latest`, and accepts only an exact version in `version`.
+  Node 22.
+- **npm package:** published with `pnpm publish` and npm provenance, so `workspace:*` development
+  dependencies are no longer left in the published `package.json`, and the package links to the
+  workflow run that built it.
+
 ## 0.1.1 (December 2026)
 
 **Security fix: upgrade from 0.1.0.**

@@ -3,14 +3,15 @@ name: Publish to npm
 # Manual, on purpose: click "Run workflow" on this page (Actions tab) whenever you want to
 # publish the current version of packages/scanner's package.json to npm as `nivoryn`.
 # Needs a repository secret named NPM_TOKEN (Settings -> Secrets and variables -> Actions ->
-# New repository secret), created from an npm Automation token (npmjs.com -> your avatar ->
-# Access Tokens -> Generate New Token -> Automation). No local machine or terminal needed for
-# either step.
+# New repository secret), created from an npm Automation token.
+# `pnpm publish` rewrites workspace:* dependencies; --provenance links the package on npm to
+# this exact workflow run and commit.
 on:
   workflow_dispatch: {}
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -20,12 +21,14 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           registry-url: "https://registry.npmjs.org"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter nivoryn run build
-      - run: npm publish --access public
+      - run: pnpm -r run build
+      - run: npx vitest run
+      - run: pnpm publish --access public --no-git-checks --provenance
         working-directory: packages/scanner
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
