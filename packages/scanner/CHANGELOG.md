@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 (December 2026)
+
+- **SARIF output.** `--format sarif` (also in `nivoryn report`) writes SARIF 2.1.0 for GitHub code
+  scanning and other SARIF tools: every rule with its risk, fix and documentation link, one result
+  per finding in a project file, stable fingerprints so GitHub tracks a finding across runs, and
+  `security-severity` so GitHub ranks them. Findings in user-level files are counted in a
+  notification instead of being uploaded. Validated against the OASIS SARIF 2.1.0 schema.
+- **GitHub Action:** `actions/setup-node` is pinned by commit SHA (v4.4.0), and the action runs
+  `nivoryn@0.1.3` by default.
+
 ## 0.1.2 (December 2026)
 
 Packaging and GitHub Action hardening. No change to scan results.

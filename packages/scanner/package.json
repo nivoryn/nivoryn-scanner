@@ -1,6 +1,6 @@
 {
   "name": "nivoryn",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Local-first security scanner for AI agent configurations (Claude Code, Claude Desktop, MCP, n8n). Every AI action must earn permission.",
   "license": "Apache-2.0",
   "type": "module",

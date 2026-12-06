@@ -11,13 +11,19 @@ import {
   type ReviewAnnotations,
 } from "@nivoryn/shared";
 import { BUILTIN_RULES } from "@nivoryn/rules";
-import { renderHtml, renderJson, renderPdf, PdfUnavailableError } from "@nivoryn/report-engine";
+import {
+  renderHtml,
+  renderJson,
+  renderPdf,
+  renderSarif,
+  PdfUnavailableError,
+} from "@nivoryn/report-engine";
 import { scan, ScanError } from "./scan";
 import { renderTerminal } from "./terminal";
 import { PROJECT_CANDIDATES, SUPPORTED_SOURCES_DESCRIPTION } from "./discovery";
 import { VERSION } from "./version";
 
-type Format = "terminal" | "json" | "html" | "pdf";
+type Format = "terminal" | "json" | "sarif" | "html" | "pdf";
 
 export interface CliIO {
   stdout: (s: string) => void;
@@ -42,12 +48,18 @@ async function emit(
     io.stdout(renderTerminal(result, { color, verbose }) + "\n");
     return;
   }
-  if (format === "json") {
-    const json = renderJson(result, { review });
+  if (format === "json" || format === "sarif") {
+    const text =
+      format === "json"
+        ? renderJson(result, { review })
+        : renderSarif(
+            result,
+            BUILTIN_RULES.map((r) => r.meta),
+          );
     if (output) {
-      await writeFile(resolve(output), json, "utf8");
-      io.stderr(`JSON report written to ${output}\n`);
-    } else io.stdout(json);
+      await writeFile(resolve(output), text, "utf8");
+      io.stderr(`${format.toUpperCase()} report written to ${output}\n`);
+    } else io.stdout(text);
     return;
   }
   const html = renderHtml(result, { review });
@@ -97,7 +109,7 @@ export function buildProgram(
     .option("-p, --path <dir>", "project directory to scan", process.cwd())
     .addOption(
       new Option("-f, --format <format>", "output format")
-        .choices(["terminal", "json", "html", "pdf"])
+        .choices(["terminal", "json", "sarif", "html", "pdf"])
         .default("terminal"),
     )
     .option("-o, --output <file>", "write the report to this file")
@@ -168,7 +180,7 @@ export function buildProgram(
     .option("-r, --review <file>", "review annotations JSON (verification status, notes, retest)")
     .addOption(
       new Option("-f, --format <format>", "output format")
-        .choices(["json", "html", "pdf"])
+        .choices(["json", "sarif", "html", "pdf"])
         .default("html"),
     )
     .option("-o, --output <file>", "write the report to this file")

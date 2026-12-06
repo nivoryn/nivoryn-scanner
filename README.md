@@ -25,6 +25,7 @@ Requires Node.js 20+.
 nivoryn scan                       # scan the current directory
 nivoryn scan --path ./my-agent     # scan another project
 nivoryn scan --format json         # machine-readable output
+nivoryn scan --format sarif -o nivoryn.sarif  # GitHub code scanning
 nivoryn scan --format html -o report.html
 nivoryn scan --format pdf          # needs a local Chromium (see below)
 nivoryn scan --include-user-config # also ~/.claude, Claude Desktop, Cursor, ...
@@ -92,15 +93,39 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.1.2
+- uses: nivoryn/nivoryn-scanner@v0.1.3
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Runs `npx nivoryn@0.1.2 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
+Runs `npx nivoryn@0.1.3 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
 step must run first. See `action.yml` for every input.
+
+### Findings in GitHub code scanning (SARIF)
+
+`--format sarif` writes SARIF 2.1.0, so findings show up in the repository's Security tab and as
+annotations on pull requests:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: nivoryn/nivoryn-scanner@v0.1.3
+    with:
+      format: sarif
+      output: nivoryn.sarif
+  - uses: github/codeql-action/upload-sarif@v3
+    if: always() # upload even when --fail-on failed the scan step
+    with:
+      sarif_file: nivoryn.sarif
+```
+
+Only findings in files inside the repository are uploaded. Findings in user-level configuration
+(`~/.claude`, Claude Desktop) are counted in a tool notification instead.
 
 ## Use as a pre-commit hook
 
@@ -110,7 +135,7 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.1.2 scan --path . --fail-on high
+npx nivoryn@0.1.3 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
