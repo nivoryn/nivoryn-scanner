@@ -1,5 +1,6 @@
 import {
   redactText,
+  scrubValues,
   SEVERITIES,
   SEVERITY_RANK,
   type Finding,
@@ -7,7 +8,7 @@ import {
   type ScanSummary,
   type Severity,
 } from "@nivoryn/shared";
-import type { Rule, RuleContext } from "./rule";
+import type { RawFinding, Rule, RuleContext } from "./rule";
 import { BUILTIN_RULES } from "./rules";
 
 export interface EngineResult {
@@ -15,12 +16,32 @@ export interface EngineResult {
   coverage: RuleCoverage[];
 }
 
+/** Titles are one line and bounded: a rule may quote a multi-line permission rule of any length. */
+const MAX_TITLE_CHARS = 200;
+function oneLine(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > MAX_TITLE_CHARS ? `${flat.slice(0, MAX_TITLE_CHARS - 1)}…` : flat;
+}
+
 /** Run rules deterministically. Rules are pure functions of the parsed documents. */
 export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): EngineResult {
   const findings: Finding[] = [];
   const coverage: RuleCoverage[] = [];
-  for (const rule of rules) {
+  // Evaluate every rule first: a value one rule identifies as a credential is removed from the
+  // output of all rules, whatever they quote (command lines, permission rules, hook commands).
+  const evaluated = rules.map((rule) => {
     const applicable = ctx.documents.filter((d) => rule.meta.appliesTo.includes(d.source.kind));
+    const raw: RawFinding[] = applicable.length
+      ? rule.evaluate({ ...ctx, documents: applicable })
+      : [];
+    return { rule, applicable, raw };
+  });
+  const secrets = [
+    ...new Set(evaluated.flatMap((e) => e.raw.flatMap((r) => r.secretValues ?? []))),
+  ].sort((a, b) => b.length - a.length);
+  // Redact before shortening, so a cut-off credential cannot slip past a pattern.
+  const clean = (text: string): string => redactText(scrubValues(text, secrets));
+  for (const { rule, applicable, raw } of evaluated) {
     if (applicable.length === 0) {
       coverage.push({
         ruleId: rule.meta.id,
@@ -31,7 +52,6 @@ export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): Engin
       });
       continue;
     }
-    const raw = rule.evaluate({ ...ctx, documents: applicable });
     const seen = new Set<string>();
     let count = 0;
     for (const r of raw) {
@@ -45,15 +65,15 @@ export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): Engin
         ruleName: rule.meta.name,
         severity: r.severity ?? rule.meta.defaultSeverity,
         // Titles and details can embed config text (rule strings, paths): redact them like evidence.
-        title: redactText(r.title),
-        description: redactText(
+        title: oneLine(clean(r.title)),
+        description: clean(
           r.detail ? `${rule.meta.description} ${r.detail}` : rule.meta.description,
         ),
         risk: rule.meta.risk,
         remediation: rule.meta.remediation,
         confidence: r.confidence,
         method: r.method ?? rule.meta.method,
-        evidence: r.evidence.map((e) => ({ ...e, snippet: redactText(e.snippet) })),
+        evidence: r.evidence.map((e) => ({ ...e, snippet: clean(e.snippet) })),
         verification: "automated",
         ...(r.server ? { server: r.server } : {}),
       });

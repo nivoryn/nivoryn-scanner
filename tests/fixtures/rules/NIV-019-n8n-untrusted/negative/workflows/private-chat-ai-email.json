@@ -1,0 +1,104 @@
+{
+ "name": "Editor chat",
+ "nodes": [
+  {
+   "name": "Chat",
+   "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+   "parameters": {},
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Report Writer",
+   "type": "@n8n/n8n-nodes-langchain.agent",
+   "parameters": {
+    "text": "={{ $json.chatInput }}"
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Model",
+   "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+   "credentials": {
+    "openAiApi": {
+     "id": "1",
+     "name": "OpenAI"
+    }
+   },
+   "parameters": {},
+   "id": "n2",
+   "position": [
+    400,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Send report",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "parameters": {
+    "resource": "message",
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "subject": "Your report",
+    "message": "={{ $json.output }}"
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "id": "3",
+     "name": "Gmail"
+    }
+   },
+   "id": "n3",
+   "position": [
+    600,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Chat": {
+   "main": [
+    [
+     {
+      "node": "Report Writer",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Report Writer": {
+   "main": [
+    [
+     {
+      "node": "Send report",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Model": {
+   "ai_languageModel": [
+    [
+     {
+      "node": "Report Writer",
+      "type": "ai_languageModel",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

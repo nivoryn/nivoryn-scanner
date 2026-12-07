@@ -39,7 +39,9 @@ export function renderTerminal(
   lines.push(`  ${c.gray(BRAND.tagline)}`);
   lines.push("");
   lines.push(`  ${c.gray("Assessment")}  ${scan.assessmentId}`);
-  lines.push(`  ${c.gray("Project   ")}  ${scan.project.name} ${c.gray(`(${scan.project.root})`)}`);
+  lines.push(
+    `  ${c.gray("Project   ")}  ${printable(scan.project.name)} ${c.gray(`(${printable(scan.project.root, 200)})`)}`,
+  );
   lines.push(
     `  ${c.gray("Scope     ")}  ${scan.scope.includeUserConfig ? "project + user configuration" : "project configuration only"}`,
   );
@@ -68,8 +70,8 @@ export function renderTerminal(
   lines.push(`  ${c.bold("Files")}`);
   for (const s of scan.sources) {
     const mark = s.status === "parsed" ? c.green("✓") : c.red("✗");
-    lines.push(`   ${mark} ${s.displayPath} ${c.gray(`— ${s.label}`)}`);
-    if (s.detail) lines.push(`     ${c.red(s.detail)}`);
+    lines.push(`   ${mark} ${printable(s.displayPath, 200)} ${c.gray(`— ${printable(s.label)}`)}`);
+    if (s.detail) lines.push(`     ${c.red(printable(s.detail, 300))}`);
   }
   lines.push("");
 
@@ -98,12 +100,14 @@ export function renderTerminal(
           : f.baselineState === "updated"
             ? c.gray(" [baseline, updated]")
             : "";
-      lines.push(`   ${sev(f.severity)} ${c.gray(f.id)} ${f.title}${tag}${known}`);
+      lines.push(`   ${sev(f.severity)} ${c.gray(f.id)} ${printable(f.title, 220)}${tag}${known}`);
       const e = f.evidence[0];
       if (e)
-        lines.push(`            ${c.gray(`${f.ruleId} · ${e.file}${e.line ? `:${e.line}` : ""}`)}`);
+        lines.push(
+          `            ${c.gray(`${f.ruleId} · ${printable(e.file, 200)}${e.line ? `:${e.line}` : ""}`)}`,
+        );
       if (opts.verbose) {
-        for (const ev of f.evidence) lines.push(`            ${c.dim(ev.snippet)}`);
+        for (const ev of f.evidence) lines.push(`            ${c.dim(printable(ev.snippet, 300))}`);
         lines.push(`            ${c.cyan("Fix:")} ${f.remediation}`);
       }
     }

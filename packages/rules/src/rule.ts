@@ -17,6 +17,11 @@ export interface RawFinding {
   /** Optional extra explanation appended to the rule description. */
   detail?: string;
   server?: string;
+  /**
+   * Literal credential values this finding is about. Never emitted: the engine removes every
+   * occurrence of them from the titles, descriptions and evidence of all findings.
+   */
+  secretValues?: string[];
 }
 
 export interface RuleContext {

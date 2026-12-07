@@ -226,7 +226,8 @@ export const networkSettings = {
       if (r.tool === "Bash" && r.specifier) {
         const words = bashCommandWords(r.specifier);
         const head = (words[0] ?? "").toLowerCase();
-        if (NETWORK_COMMANDS.has(head)) {
+        // A rule without "*" approves one fixed command line (one host, one payload), not the tool.
+        if (NETWORK_COMMANDS.has(head) && r.specifier.includes("*")) {
           out.push({
             title: `Network command auto-approved ("${r.raw}")`,
             detail: `"${head}" can send local data to arbitrary hosts; auto-approving it removes a key exfiltration checkpoint.`,
@@ -455,14 +456,18 @@ export const dangerousCommands = defineRule({
       const words = bashCommandWords(spec);
       const head = (words[0] ?? "").toLowerCase().split(/[\\/]/).pop() ?? "";
       const rest = words.slice(1);
-      const wildcard = spec.endsWith("*");
+      // "*" matches any text anywhere in a rule; a rule without it matches one exact command.
+      const wildcard = spec.includes("*");
       let reason: string | undefined;
       if (ALWAYS_DANGEROUS.has(head))
         reason = `"${head}" can escalate privileges or cause irreversible changes`;
       else if (
         head === "rm" &&
         (wildcard ||
-          (rest.some((w) => /^-[a-z]*r[a-z]*f|^-[a-z]*f[a-z]*r|^--recursive/i.test(w)) &&
+          (rest.some(
+            (w) =>
+              /^--recursive/i.test(w) || (/^-[a-z]+$/i.test(w) && /r/i.test(w) && /f/i.test(w)),
+          ) &&
             (wildcard || rest.some((w) => w === "/" || w === "~" || w.includes("*")))))
       )
         reason = "recursive or wildcard deletion";
@@ -470,6 +475,7 @@ export const dangerousCommands = defineRule({
         reason = "permission changes";
       else if (
         INTERPRETERS.has(head) &&
+        wildcard && // an exact "python -c '...'" runs that one piece of code
         (rest.length === 0 ||
           rest.some((w) => /^-(c|e|-eval|Command|EncodedCommand)$/i.test(w)) ||
           (head === "docker" && rest[0] === "run"))

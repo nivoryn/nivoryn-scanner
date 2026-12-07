@@ -1,0 +1,79 @@
+{
+ "name": "Post from form",
+ "nodes": [
+  {
+   "name": "On form submission",
+   "type": "n8n-nodes-base.formTrigger",
+   "parameters": {
+    "formTitle": "Get your report",
+    "formFields": {
+     "values": [
+      {
+       "fieldLabel": "Email"
+      },
+      {
+       "fieldLabel": "Website"
+      }
+     ]
+    }
+   },
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Write post",
+   "type": "@n8n/n8n-nodes-langchain.chainLlm",
+   "parameters": {
+    "text": "={{ $json.Website }}"
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Post on LinkedIn",
+   "type": "n8n-nodes-base.linkedIn",
+   "parameters": {
+    "text": "={{ $json.text }}",
+    "postAs": "organization"
+   },
+   "id": "n2",
+   "position": [
+    400,
+    0
+   ],
+   "typeVersion": 1
+  }
+ ],
+ "connections": {
+  "On form submission": {
+   "main": [
+    [
+     {
+      "node": "Write post",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Write post": {
+   "main": [
+    [
+     {
+      "node": "Post on LinkedIn",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

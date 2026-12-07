@@ -29,6 +29,7 @@ import {
 import {
   n8nAgentSideEffects,
   n8nApprovalGaps,
+  n8nUntrustedFlows,
   n8nCommandExecution,
   n8nSecrets,
   n8nTransport,
@@ -301,6 +302,22 @@ const n8nApprovalGap = defineRule({
   evaluate: (ctx) => n8nApprovalGaps(ctx.documents),
 });
 
+const untrustedFlows = defineRule({
+  meta: {
+    id: "NIV-019",
+    name: "n8n outside input steers an outbound action",
+    defaultSeverity: "MEDIUM",
+    method: "heuristic",
+    appliesTo: ["n8n-workflow"],
+    description:
+      "Input written by outsiders (a webhook caller, form filler, email sender or public chat user) decides what the workflow sends and to whom, or which host it connects to: AI-written text goes to a recipient set at run time or is published without review, or an HTTP Request takes its host from the input.",
+    risk: "Prompt injection in the input turns the workflow into a relay: messages from your own account to addresses the attacker picks, public posts in your name, private data the AI can read pasted into the reply, or requests to internal services and cloud metadata (SSRF) carrying your credentials.",
+    remediation:
+      "Put a human approval (Send and Wait, checked with an IF) between the AI node and anything that sends or publishes, or send only to fixed addresses. Keep the host of every HTTP Request fixed and pass only paths or parameters from the input, or check the host against an allowlist first.",
+  },
+  evaluate: (ctx) => n8nUntrustedFlows(ctx.documents),
+});
+
 /** All built-in rules, in report order. */
 export const BUILTIN_RULES: Rule[] = [
   shell,
@@ -321,4 +338,5 @@ export const BUILTIN_RULES: Rule[] = [
   n8nTriggers,
   n8nTools,
   n8nApprovalGap,
+  untrustedFlows,
 ];

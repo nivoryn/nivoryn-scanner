@@ -76,6 +76,7 @@ The scanner never crawls your disk. It checks these explicit locations only, and
 | NIV-016 | n8n unauthenticated trigger                            | MEDIUM           | static        |
 | NIV-017 | n8n agent tools with side effects                      | MEDIUM           | heuristic     |
 | NIV-018 | n8n approval step that doesn't stop the action         | MEDIUM           | heuristic     |
+| NIV-019 | n8n outside input steers a send, a request or SQL      | MEDIUM           | heuristic     |
 
 Run `nivoryn rules` for the full description, risk explanation and remediation for each rule, exactly as shipped in [`packages/rules`](packages/rules/src/rules).
 
@@ -94,14 +95,14 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.1.4
+- uses: nivoryn/nivoryn-scanner@v0.2.0
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Runs `npx nivoryn@0.1.4 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
+Runs `npx nivoryn@0.2.0 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
 step must run first. See `action.yml` for every input.
 
 ### Findings in GitHub code scanning (SARIF)
@@ -115,7 +116,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: nivoryn/nivoryn-scanner@v0.1.4
+  - uses: nivoryn/nivoryn-scanner@v0.2.0
     with:
       format: sarif
       output: nivoryn.sarif
@@ -136,7 +137,7 @@ file:
 
 ```bash
 git clone https://github.com/OWNER/REPO.git /tmp/REPO   # a clean checkout of the default branch
-(cd /tmp/REPO && npx nivoryn@0.1.4 scan --format json -o nivoryn-baseline.json)
+(cd /tmp/REPO && npx nivoryn@0.2.0 scan --format json -o nivoryn-baseline.json)
 cp /tmp/REPO/nivoryn-baseline.json . && git add nivoryn-baseline.json
 ```
 
@@ -145,7 +146,7 @@ files such as `.claude/settings.local.json`, and their findings would then pass 
 file is ever committed. (Generating the baseline in a CI job on the default branch works too.)
 
 ```yaml
-- uses: nivoryn/nivoryn-scanner@v0.1.4
+- uses: nivoryn/nivoryn-scanner@v0.2.0
   with:
     fail-on: high
     baseline: nivoryn-baseline.json # relative to the repository root
@@ -176,7 +177,7 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.1.4 scan --path . --fail-on high
+npx nivoryn@0.2.0 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
@@ -188,7 +189,7 @@ not an alternate way to target a single MCP config.
 This is a small pnpm workspace with four packages, each reflecting a real module boundary:
 
 - [`packages/shared`](packages/shared) — shared types, the JSON report schema (Zod), ID generation and secret redaction.
-- [`packages/rules`](packages/rules) — the 18 detection rules (`NIV-001`..`NIV-018`), the rule engine, and config-model parsing for MCP clients and n8n workflows.
+- [`packages/rules`](packages/rules) — the 19 detection rules (`NIV-001`..`NIV-019`), the rule engine, and config-model parsing for MCP clients and n8n workflows.
 - [`packages/report-engine`](packages/report-engine) — renders a scan into HTML, PDF or JSON reports.
 - [`packages/scanner`](packages/scanner) — file discovery, the scan pipeline and the `nivoryn` CLI.
 

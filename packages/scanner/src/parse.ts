@@ -39,8 +39,8 @@ export function parseJsonDocument(
 
 /** Parse a Markdown subagent definition with YAML-style frontmatter (simple key: value subset). */
 export function parseAgentDocument(source: ConfigSource, text: string): ParseOutcome {
-  const values: Record<string, string> = {};
-  const lines: Record<string, number> = {};
+  const values: Record<string, string> = Object.create(null);
+  const lines: Record<string, number> = Object.create(null);
   const all = text.split(/\r?\n/);
   if (all[0]?.trim() !== "---") {
     return {

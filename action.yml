@@ -33,7 +33,7 @@ inputs:
   version:
     description: "nivoryn npm version to run. Defaults to the version this action release was tested with."
     required: false
-    default: "0.1.4"
+    default: "0.2.0"
 
 runs:
   using: "composite"

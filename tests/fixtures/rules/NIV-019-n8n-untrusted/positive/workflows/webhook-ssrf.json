@@ -1,0 +1,53 @@
+{
+ "name": "Fetch for caller",
+ "nodes": [
+  {
+   "name": "Webhook",
+   "type": "n8n-nodes-base.webhook",
+   "parameters": {
+    "path": "fetch",
+    "httpMethod": "POST"
+   },
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Fetch page",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "parameters": {
+    "url": "={{ $json.body.url }}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth"
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "4",
+     "name": "Internal API"
+    }
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Webhook": {
+   "main": [
+    [
+     {
+      "node": "Fetch page",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

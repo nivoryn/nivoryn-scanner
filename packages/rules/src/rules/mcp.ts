@@ -1,6 +1,8 @@
+import { redactUrl } from "@nivoryn/shared";
 import type { RawFinding } from "../rule";
 import {
   commandLine,
+  displayUrl,
   evidenceAt,
   executableName,
   isBroadPath,
@@ -19,7 +21,7 @@ function serverEvidence(s: McpServer, extraPath: (string | number)[] = [], snipp
   return evidenceAt(
     s.doc,
     [...s.path, ...extraPath],
-    snippet ?? `${s.name}: ${commandLine(s) || s.url || ""}`,
+    snippet ?? `${s.name}: ${commandLine(s) || displayUrl(s)}`,
   );
 }
 
@@ -128,6 +130,52 @@ export function networkServers(docs: ParsedDocument[]): RawFinding[] {
 // NIV-006 ----------------------------------------------------------------------
 
 /** Return the package spec from an npx-style argument list, skipping flags. */
+const NPX_FLAGS_WITH_VALUE = new Set([
+  "--cache",
+  "--registry",
+  "--userconfig",
+  "--prefix",
+  "--loglevel",
+  "-c",
+  "--call",
+  "--node-options",
+  "--shell",
+  "-w",
+  "--workspace",
+]);
+const UV_FLAGS_WITH_VALUE = new Set([
+  "--python",
+  "-p",
+  "--with",
+  "--with-editable",
+  "--with-requirements",
+  "--index",
+  "--index-url",
+  "-i",
+  "--default-index",
+  "--extra-index-url",
+  "--find-links",
+  "-f",
+  "--constraints",
+  "-c",
+  "--overrides",
+  "--directory",
+  "--project",
+  "--cache-dir",
+  "--config-file",
+  "--env-file",
+  "--python-preference",
+  "--index-strategy",
+  "--keyring-provider",
+  "--resolution",
+  "--prerelease",
+  "--exclude-newer",
+  "--link-mode",
+  "--color",
+  "--allow-insecure-host",
+  "--pip-args",
+]);
+
 function firstPositional(
   args: string[],
   flagsWithValue: Set<string>,
@@ -152,7 +200,9 @@ function npmSpecPinned(spec: string): boolean | "local" {
   ) {
     return /#[0-9a-f]{40}$/i.test(spec);
   }
-  if (/^(\.|\/|~|[A-Za-z]:\\|file:|https?:)/.test(spec) || spec.endsWith(".tgz")) return "local";
+  // A remote tarball is fetched at launch and can change behind the same URL.
+  if (/^https?:/i.test(spec)) return false;
+  if (/^(\.|\/|~|[A-Za-z]:\\|file:)/.test(spec) || spec.endsWith(".tgz")) return "local";
   const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
   if (at <= 0) return false;
   const version = spec.slice(at + 1);
@@ -160,7 +210,10 @@ function npmSpecPinned(spec: string): boolean | "local" {
 }
 
 function pythonSpecPinned(spec: string): boolean | "local" {
-  if (/^(\.|\/|~|[A-Za-z]:\\|git\+|https?:)/.test(spec)) return "local";
+  // git+https://…@<branch or tag> is mutable; only a full commit SHA pins it.
+  if (/^git\+/i.test(spec) || /\bgit\+/.test(spec)) return /@[0-9a-f]{40}(#.*)?$/i.test(spec);
+  if (/^https?:/i.test(spec)) return /[0-9a-f]{40}|sha256=/i.test(spec);
+  if (/^(\.|\/|~|[A-Za-z]:\\)/.test(spec)) return "local";
   return /==\s*\d/.test(spec) || /@\s*v?\d+\.\d+/.test(spec);
 }
 
@@ -204,7 +257,29 @@ export interface PackageExecution {
   argIndex: number;
 }
 
+/** Windows "cmd /c <one command>" with no chaining, pipes, redirection or %VAR% expansion. */
+const CMD_META_RE = /[&|<>^%]/;
+function windowsWrapped(
+  s: McpServer,
+): { command: string; args: string[]; split: boolean } | undefined {
+  if (executableName(s.command) !== "cmd" || !/^\/[ck]$/i.test(s.args[0] ?? "") || !s.args[1])
+    return undefined;
+  const rest = s.args.slice(1);
+  if (rest.some((a) => CMD_META_RE.test(a))) return undefined;
+  if (rest.length === 1) {
+    const words = rest[0]!.trim().split(/\s+/);
+    return { command: words[0]!, args: words.slice(1), split: true };
+  }
+  return { command: rest[0]!, args: rest.slice(1), split: false };
+}
+
 export function packageExecution(s: McpServer): PackageExecution | undefined {
+  // The usual Windows launch: cmd /c npx -y pkg. Look at the command inside the wrapper.
+  const wrapped = windowsWrapped(s);
+  if (wrapped) {
+    const pe = packageExecution({ ...s, command: wrapped.command, args: wrapped.args });
+    return pe && { ...pe, argIndex: wrapped.split ? 1 : pe.argIndex + 2 };
+  }
   const exe = executableName(s.command);
   const args = s.args;
   let runner = exe;
@@ -236,7 +311,8 @@ export function packageExecution(s: McpServer): PackageExecution | undefined {
     return { runner, spec: image, pinned, argIndex: pos.index + 1 };
   }
   if (["npx", "bunx", "pnpm dlx", "yarn dlx", "npm exec"].includes(runner)) {
-    // --package=foo@1.2.3 / -p foo
+    // npx: "all flags and options must be set prior to any positional arguments"; everything after
+    // the package spec belongs to the launched server (its own -p, --host, passwords).
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]!;
       const m = /^--package=(.+)$/.exec(a);
@@ -248,8 +324,11 @@ export function packageExecution(s: McpServer): PackageExecution | undefined {
           pinned: npmSpecPinned(rest[i + 1]!),
           argIndex: i + 1 + offset,
         };
+      if (a === "--") break;
+      if (!a.startsWith("-")) break; // the first positional: the package
+      if (NPX_FLAGS_WITH_VALUE.has(a)) i++;
     }
-    const pos = firstPositional(rest, new Set(["--cache", "--registry", "--userconfig"]));
+    const pos = firstPositional(rest, NPX_FLAGS_WITH_VALUE);
     if (!pos) return undefined;
     return {
       runner,
@@ -259,23 +338,24 @@ export function packageExecution(s: McpServer): PackageExecution | undefined {
     };
   }
   if (["uvx", "uv tool run", "pipx run"].includes(runner)) {
+    // --from (uvx) / --spec (pipx run) name the package source; only before the first positional.
+    const sourceFlags = runner === "pipx run" ? ["--spec"] : ["--from"];
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === "--from" && rest[i + 1])
+      const a = rest[i]!;
+      const eq = /^(--from|--spec)=(.+)$/.exec(a);
+      if (eq && sourceFlags.includes(eq[1]!))
+        return { runner, spec: eq[2]!, pinned: pythonSpecPinned(eq[2]!), argIndex: i + offset };
+      if (sourceFlags.includes(a) && rest[i + 1])
         return {
           runner,
           spec: rest[i + 1]!,
           pinned: pythonSpecPinned(rest[i + 1]!),
           argIndex: i + 1 + offset,
         };
-      if (rest[i] === "--spec" && rest[i + 1])
-        return {
-          runner,
-          spec: rest[i + 1]!,
-          pinned: pythonSpecPinned(rest[i + 1]!),
-          argIndex: i + 1 + offset,
-        };
+      if (a === "--" || !a.startsWith("-")) break;
+      if (UV_FLAGS_WITH_VALUE.has(a)) i++;
     }
-    const pos = firstPositional(rest, new Set(["--python", "--with", "--index-url", "-p"]));
+    const pos = firstPositional(rest, UV_FLAGS_WITH_VALUE);
     if (!pos) return undefined;
     return {
       runner,
@@ -310,14 +390,51 @@ export function unpinnedPackages(docs: ParsedDocument[]): RawFinding[] {
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh"]);
 const PIPE_TO_SHELL_RE =
-  /(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\b(iex|Invoke-Expression)\b|\|\s*(sudo\s+)?(python3?|node|perl|ruby)\b/i;
+  /(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(sudo(\s+-\S+)*\s+)?(ba|z|da|k)?sh\b|\b(iex|Invoke-Expression)\b|\|\s*(sudo(\s+-\S+)*\s+)?(python3?|node|perl|ruby)\b|(\$\(|`)\s*(curl|wget)\b/i;
+/** curl … -o FILE && sh FILE: download, then run what was downloaded. */
+function downloadThenRun(cmd: string): boolean {
+  const m =
+    /\b(curl|wget)\b[^;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]+(["']?)([^\s"';&|]+)\2/i.exec(
+      cmd,
+    );
+  if (!m) return false;
+  const file = m[3]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(&&|;|\\|\\|)\\s*(sudo\\s+)?((ba|z|da|k)?sh|python3?|node|perl|ruby|source|\\.)\\s+["']?${file}\\b`,
+  ).test(cmd.slice(m.index + m[0].length));
+}
+/** The flag that makes a shell run its next argument as a command string, also combined (-lc, -ec). */
+function shellCommandFlag(exe: string, a: string): boolean {
+  if (exe === "cmd") return /^\/[ck]$/i.test(a);
+  if (exe === "powershell" || exe === "pwsh")
+    return /^-(c|co|com|comm|comma|comman|command|e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*|encodedcommand)$/i.test(
+      a,
+    );
+  return /^-[a-z]*c[a-z]*$/i.test(a) && !a.startsWith("--");
+}
+/** Host side of a -v/--volume value or a --mount spec. */
+function bindSource(flag: string, value: string): string | undefined {
+  if (flag === "--mount") {
+    const kv = Object.fromEntries(
+      value.split(",").map((p) => {
+        const i = p.indexOf("=");
+        return i < 0 ? [p, ""] : [p.slice(0, i), p.slice(i + 1)];
+      }),
+    );
+    if (kv.type && kv.type !== "bind") return undefined;
+    return kv.source ?? kv.src;
+  }
+  // C:\Users\alice:/projects, C:\:/host
+  const win = /^([A-Za-z]:[\\/][^:]*)(:|$)/.exec(value);
+  return win ? win[1] : value.split(":")[0];
+}
 
 export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const s of allServers(docs)) {
     const exe = executableName(s.command);
     const full = [s.command ?? "", ...s.args].join(" ");
-    if (PIPE_TO_SHELL_RE.test(full)) {
+    if (PIPE_TO_SHELL_RE.test(full) || downloadThenRun(full)) {
       out.push({
         title: `MCP server "${s.name}" downloads and executes a remote script`,
         severity: "CRITICAL",
@@ -331,7 +448,10 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
     }
     if (
       SHELLS.has(exe) &&
-      s.args.some((a) => /^(-c|\/c|\/k|-Command|-EncodedCommand|-e)$/i.test(a))
+      s.args.some((a) => shellCommandFlag(exe, a)) &&
+      // cmd /c around one command is how Windows starts npx/uvx; only chaining, pipes,
+      // redirection or %VAR% expansion make it a shell string worth reviewing.
+      !windowsWrapped(s)
     ) {
       out.push({
         title: `MCP server "${s.name}" is launched through a shell interpreter (${exe})`,
@@ -356,9 +476,11 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
           issues.push("host PID namespace");
         if (/^--cap-add/.test(a))
           issues.push(`capability ${a.includes("=") ? a.split("=")[1] : next}`);
-        const mount = a === "-v" || a === "--volume" ? next : /^(-v|--volume)=(.+)$/.exec(a)?.[2];
-        if (mount) {
-          const hostPath = mount.split(":")[0] ?? "";
+        const eq = /^(-v|--volume|--mount)=(.+)$/.exec(a);
+        const flag = eq ? (eq[1] === "-v" ? "--volume" : eq[1]!) : a === "-v" ? "--volume" : a;
+        const mount = eq ? eq[2] : ["--volume", "--mount"].includes(flag) ? next : undefined;
+        const hostPath = mount ? bindSource(flag, mount) : undefined;
+        if (hostPath) {
           if (hostPath.includes("docker.sock"))
             issues.push("Docker socket mounted (container can control the host)");
           else if (isBroadPath(hostPath)) issues.push(`broad host mount "${hostPath}"`);
@@ -407,7 +529,7 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
           serverEvidence(
             s,
             ["url"],
-            `${s.name}: url "${parsed.protocol}//${parsed.host}${parsed.pathname}"`,
+            `${s.name}: url "${redactUrl(`${parsed.protocol}//${parsed.host}${parsed.pathname}`)}"`,
           ),
         ],
       });
@@ -424,7 +546,7 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
           serverEvidence(
             s,
             ["url"],
-            `${s.name}: url "${parsed.protocol}//${parsed.host}${parsed.pathname}"`,
+            `${s.name}: url "${redactUrl(`${parsed.protocol}//${parsed.host}${parsed.pathname}`)}"`,
           ),
         ],
       });

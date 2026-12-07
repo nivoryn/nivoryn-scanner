@@ -1,6 +1,6 @@
 import { findNodeAtLocation, type Node as JsonNode } from "jsonc-parser";
 import type { ConfigSource, Evidence } from "@nivoryn/shared";
-import { redactText } from "@nivoryn/shared";
+import { redactArgs, redactText, redactUrl } from "@nivoryn/shared";
 
 /**
  * Normalised, read-only view over a parsed configuration document.
@@ -112,11 +112,19 @@ function readServers(
           : typeof raw.transport === "string"
             ? raw.transport
             : undefined,
-      disabled: raw.disabled === true,
+      // Only some clients have a per-server "disabled" key (Cline, Roo Code, Kiro, Windsurf). Claude
+      // Code, VS Code, Gemini CLI and Cursor do not, and still start the server.
+      disabled: raw.disabled === true && honorsDisabledKey(doc),
       raw,
     });
   }
   return out;
+}
+
+function honorsDisabledKey(doc: ParsedDocument): boolean {
+  return /(^|[\\/])\.?(roo|kiro)[\\/]|windsurf|cline|mcp_config\.json$/i.test(
+    doc.source.displayPath,
+  );
 }
 
 /** Extract every MCP server definition from a document, whatever product format it uses. */
@@ -140,9 +148,18 @@ export function mcpServersOf(doc: ParsedDocument): McpServer[] {
   return servers;
 }
 
-/** Full command line for display, redacted. */
+/**
+ * Full command line for display, redacted. Arguments are masked one by one first, because a value
+ * such as `--access-token V`, `-e WALLET_PRIVATE_KEY=V` or `--header "Authorization: Basic V"` is only
+ * recognisable as a credential next to its flag.
+ */
 export function commandLine(server: McpServer): string {
-  return redactText([server.command ?? "", ...server.args].join(" ").trim());
+  return redactText([server.command ?? "", ...redactArgs(server.args)].join(" ").trim());
+}
+
+/** A server URL for display: password, secret query values and key-like path segments masked. */
+export function displayUrl(server: McpServer): string {
+  return server.url ? redactUrl(server.url) : "";
 }
 
 /** Basename of an executable path, lower-cased, without .exe/.cmd extensions. */
@@ -168,12 +185,17 @@ export interface PermissionRule {
   path: PathSegment[];
 }
 
+/**
+ * "Tool" or "Tool(specifier)". Plain string scanning, no regex: a backtracking pattern took 24 s on
+ * a 482-byte rule of spaces and an unclosed "(" (settings files are untrusted input).
+ */
 export function parsePermissionRule(raw: string): { tool: string; specifier?: string } {
-  const m = /^\s*([^()]+?)\s*(?:\((.*)\))?\s*$/s.exec(raw);
-  if (!m) return { tool: raw.trim() };
-  const tool = (m[1] ?? "").trim();
-  const specifier = m[2] === undefined ? undefined : m[2].trim();
-  return { tool, specifier };
+  const s = raw.trim();
+  const open = s.indexOf("(");
+  if (open < 0) return { tool: s };
+  const tool = s.slice(0, open).trim();
+  if (!tool || tool.includes(")") || !s.endsWith(")")) return { tool: s };
+  return { tool, specifier: s.slice(open + 1, -1).trim() };
 }
 
 export function permissionRulesOf(doc: ParsedDocument): PermissionRule[] {

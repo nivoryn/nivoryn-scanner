@@ -11,6 +11,10 @@ export interface N8nNode {
   disabled: boolean;
   /** The node's typeVersion, when the export has one. */
   typeVersion?: number;
+  /** "continueErrorOutput" sends failed items to an extra, last main output. */
+  onError?: string;
+  /** Credential types the node uses from n8n's store (the `credentials` block); never values. */
+  credentialTypes: string[];
   path: PathSegment[];
   workflow: N8nWorkflow;
 }
@@ -43,7 +47,9 @@ export function isN8nWorkflowData(data: unknown): boolean {
 }
 
 function readConnections(raw: unknown): Record<string, Record<string, string[]>> {
-  const out: Record<string, Record<string, string[]>> = {};
+  // No prototype: node names come from the file, and "__proto__" or "constructor" must stay
+  // ordinary keys (a plain object let one export pollute Object.prototype for later scans).
+  const out: Record<string, Record<string, string[]>> = Object.create(null);
   if (!isRecord(raw)) return out;
   for (const [source, byType] of Object.entries(raw)) {
     if (!isRecord(byType)) continue;
@@ -54,14 +60,14 @@ function readConnections(raw: unknown): Record<string, Record<string, string[]>>
         if (!Array.isArray(output)) continue;
         for (const c of output) if (isRecord(c) && typeof c.node === "string") targets.push(c.node);
       }
-      (out[source] ??= {})[type] = targets;
+      (out[source] ??= Object.create(null) as Record<string, string[]>)[type] = targets;
     }
   }
   return out;
 }
 
 function readMainOutputs(raw: unknown): Record<string, string[][]> {
-  const out: Record<string, string[][]> = {};
+  const out: Record<string, string[][]> = Object.create(null);
   if (!isRecord(raw)) return out;
   for (const [source, byType] of Object.entries(raw)) {
     if (!isRecord(byType) || !Array.isArray(byType.main)) continue;
@@ -103,6 +109,13 @@ export function n8nWorkflowsOf(doc: ParsedDocument): N8nWorkflow[] {
         parameters: isRecord(n.parameters) ? n.parameters : {},
         disabled: n.disabled === true,
         typeVersion: typeof n.typeVersion === "number" ? n.typeVersion : undefined,
+        onError:
+          typeof n.onError === "string"
+            ? n.onError
+            : n.continueOnFail === true // older exports
+              ? "continueRegularOutput"
+              : undefined,
+        credentialTypes: isRecord(n.credentials) ? Object.keys(n.credentials) : [],
         path: [...path, "nodes", i],
         workflow: wf,
       });
@@ -116,23 +129,79 @@ export function activeNodes(wf: N8nWorkflow): N8nNode[] {
   return wf.nodes.filter((n) => !n.disabled);
 }
 
+interface ToolIndex {
+  hosts: N8nNode[];
+  toolsOf: Map<string, N8nNode[]>;
+}
+const toolIndexCache = new WeakMap<N8nWorkflow, ToolIndex>();
+/**
+ * "ai_tool" edges, indexed once per workflow (edges point tool -> host). Rules ask for the tools of
+ * every node; rescanning all connections each time made a 98 KB export with 300 agents take 9 s.
+ */
+function toolIndex(wf: N8nWorkflow): ToolIndex {
+  let idx = toolIndexCache.get(wf);
+  if (idx) return idx;
+  const active = new Map(activeNodes(wf).map((n) => [n.name, n]));
+  const toolsOf = new Map<string, N8nNode[]>();
+  for (const [source, byType] of Object.entries(wf.connections)) {
+    const tool = active.get(source);
+    if (!tool) continue;
+    for (const host of new Set(byType.ai_tool ?? [])) {
+      const list = toolsOf.get(host) ?? [];
+      if (!list.includes(tool)) list.push(tool);
+      toolsOf.set(host, list);
+    }
+  }
+  const hosts = [...active.values()].filter((n) => toolsOf.has(n.name));
+  idx = { hosts, toolsOf };
+  toolIndexCache.set(wf, idx);
+  return idx;
+}
+
 /** Nodes that receive "ai_tool" connections: AI agents, LLM nodes with tools, MCP Server Triggers. */
 export function toolHosts(wf: N8nWorkflow): N8nNode[] {
-  const targets = new Set(Object.values(wf.connections).flatMap((byType) => byType.ai_tool ?? []));
-  return activeNodes(wf).filter((n) => targets.has(n.name));
+  return toolIndex(wf).hosts;
 }
 
 /** Tool nodes attached to an AI agent via "ai_tool" connections (edges point tool -> agent). */
 export function agentTools(wf: N8nWorkflow, agent: N8nNode): N8nNode[] {
-  const names = Object.entries(wf.connections)
-    .filter(([, byType]) => (byType.ai_tool ?? []).includes(agent.name))
-    .map(([source]) => source);
-  return activeNodes(wf).filter((n) => names.includes(n.name));
+  // Keep the workflow's node order, as before.
+  const tools = new Set(toolIndex(wf).toolsOf.get(agent.name) ?? []);
+  return activeNodes(wf).filter((n) => tools.has(n));
+}
+
+/** Is this node connected to an agent, LLM or MCP trigger as a tool? */
+export function isToolOfAny(wf: N8nWorkflow, node: N8nNode): boolean {
+  const idx = toolIndex(wf);
+  return idx.hosts.some((h) => idx.toolsOf.get(h.name)!.includes(node));
 }
 
 /** Nodes that start an execution (webhooks, schedules, app and chat triggers). */
 export function triggerNodes(wf: N8nWorkflow): N8nNode[] {
   return activeNodes(wf).filter((n) => /trigger|webhook/i.test(n.type));
+}
+
+/**
+ * Triggers whose input does not come from outside: started by a person in the editor, by a clock,
+ * by an error in another workflow or by an n8n instance event. Everything else (webhooks, forms,
+ * chat, email, app triggers, calls from other workflows) can carry outside input.
+ */
+const INTERNAL_TRIGGER_RE =
+  /\.(manualTrigger|scheduleTrigger|cron|interval|errorTrigger|n8nTrigger|start)$/i;
+
+/**
+ * True when every trigger that can start `node` is internal (manual, schedule, error, instance).
+ * False when an outside-fed trigger reaches it, or when no trigger reaches it at all (a fragment
+ * pasted out of a larger workflow: its input is unknown).
+ */
+export function onlyInternalStarts(wf: N8nWorkflow, node: N8nNode): boolean {
+  const up = upstreamOf(wf, node.name);
+  const triggers = triggerNodes(wf).filter((t) => up.has(t.name) || t.name === node.name);
+  const manualStarts = activeNodes(wf).filter(
+    (t) => INTERNAL_TRIGGER_RE.test(t.type) && up.has(t.name),
+  );
+  const starts = [...new Set([...triggers, ...manualStarts])];
+  return starts.length > 0 && starts.every((t) => INTERNAL_TRIGGER_RE.test(t.type));
 }
 
 /** A human-approval step: Send-and-Wait (Slack, Gmail, Telegram, …) or a human-in-the-loop tool. */
@@ -142,13 +211,17 @@ export function isApprovalNode(n: N8nNode): boolean {
   );
 }
 
-/** Node names reachable from `starts` over "main" edges without entering `blocked`. */
+/**
+ * Node names reachable from `starts` over "main" edges without entering `blocked`. A disabled node
+ * is walked through (n8n passes its input straight on) but is not itself in the result.
+ */
 export function reachableMain(
   wf: N8nWorkflow,
   starts: string[],
   blocked: Set<string> = new Set(),
 ): Set<string> {
-  const active = new Set(activeNodes(wf).map((n) => n.name));
+  const disabled = new Set(wf.nodes.filter((n) => n.disabled).map((n) => n.name));
+  const active = new Set(wf.nodes.map((n) => n.name));
   const seen = new Set<string>();
   const stack = starts.filter((s) => active.has(s) && !blocked.has(s));
   while (stack.length) {
@@ -157,6 +230,35 @@ export function reachableMain(
     seen.add(x);
     for (const y of wf.connections[x]?.main ?? [])
       if (active.has(y) && !blocked.has(y) && !seen.has(y)) stack.push(y);
+  }
+  for (const d of disabled) seen.delete(d);
+  return seen;
+}
+
+/**
+ * Main targets of a node without its error output: with onError "continueErrorOutput", n8n sends
+ * failed items to the last output, which carries no result of the node itself.
+ */
+export function successTargets(wf: N8nWorkflow, node: N8nNode | undefined, name: string): string[] {
+  const outs = wf.mainOutputs[name];
+  if (!outs) return wf.connections[name]?.main ?? [];
+  const keep =
+    node?.onError === "continueErrorOutput" && outs.length > 1 ? outs.length - 1 : outs.length;
+  return outs.slice(0, keep).flat();
+}
+
+/** Node names that can reach `target` over main edges (its upstream). */
+export function upstreamOf(wf: N8nWorkflow, target: string): Set<string> {
+  const reverse = new Map<string, string[]>();
+  for (const [src, byType] of Object.entries(wf.connections))
+    for (const t of byType.main ?? []) reverse.set(t, [...(reverse.get(t) ?? []), src]);
+  const seen = new Set<string>();
+  const stack = [...(reverse.get(target) ?? [])];
+  while (stack.length) {
+    const x = stack.pop()!;
+    if (seen.has(x)) continue;
+    seen.add(x);
+    stack.push(...(reverse.get(x) ?? []));
   }
   return seen;
 }
@@ -175,13 +277,15 @@ export function walkStrings(
 }
 
 export const N8N_TYPES = {
-  executeCommand: /^n8n-nodes-base\.executeCommand$/,
-  ssh: /^n8n-nodes-base\.ssh$/,
+  executeCommand: /^n8n-nodes-base\.executeCommand(Tool)?$/,
+  ssh: /^n8n-nodes-base\.ssh(Tool)?$/,
   code: /^(n8n-nodes-base\.(code|function|functionItem)|@n8n\/n8n-nodes-langchain\.(toolCode|code))$/,
   webhook: /^n8n-nodes-base\.webhook$/,
   chatTrigger: /^@n8n\/n8n-nodes-langchain\.chatTrigger$/,
+  mcpTrigger: /^@n8n\/n8n-nodes-langchain\.mcpTrigger$/,
   formTrigger: /^n8n-nodes-base\.formTrigger$/,
   agent: /^@n8n\/n8n-nodes-langchain\.agent(Tool)?$/,
-  mcpClient: /^@n8n\/n8n-nodes-langchain\.mcpClientTool$/,
+  // The built-in MCP Client Tool and the community n8n-nodes-mcp one (same toolName parameter).
+  mcpClient: /^(@n8n\/n8n-nodes-langchain|n8n-nodes-mcp)\.mcpClientTool$/,
   httpRequest: /^(n8n-nodes-base\.httpRequest(Tool)?|@n8n\/n8n-nodes-langchain\.toolHttpRequest)$/,
 };

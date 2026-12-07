@@ -1,0 +1,146 @@
+{
+ "name": "Lead magnet",
+ "nodes": [
+  {
+   "name": "On form submission",
+   "type": "n8n-nodes-base.formTrigger",
+   "parameters": {
+    "formTitle": "Get your report",
+    "formFields": {
+     "values": [
+      {
+       "fieldLabel": "Email"
+      },
+      {
+       "fieldLabel": "Website"
+      }
+     ]
+    }
+   },
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Report Writer",
+   "type": "@n8n/n8n-nodes-langchain.agent",
+   "parameters": {
+    "text": "={{ $json.Website }}"
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Model",
+   "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+   "credentials": {
+    "openAiApi": {
+     "id": "1",
+     "name": "OpenAI"
+    }
+   },
+   "parameters": {},
+   "id": "n2",
+   "position": [
+    400,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Read CRM",
+   "type": "n8n-nodes-base.googleSheetsTool",
+   "parameters": {
+    "operation": "read"
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "2",
+     "name": "Sheets"
+    }
+   },
+   "id": "n3",
+   "position": [
+    600,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Send report",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "parameters": {
+    "resource": "message",
+    "operation": "send",
+    "sendTo": "={{ $('On form submission').item.json.Email }}",
+    "subject": "Your report",
+    "message": "={{ $json.output }}"
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "id": "3",
+     "name": "Gmail"
+    }
+   },
+   "id": "n4",
+   "position": [
+    800,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "On form submission": {
+   "main": [
+    [
+     {
+      "node": "Report Writer",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Report Writer": {
+   "main": [
+    [
+     {
+      "node": "Send report",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Model": {
+   "ai_languageModel": [
+    [
+     {
+      "node": "Report Writer",
+      "type": "ai_languageModel",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read CRM": {
+   "ai_tool": [
+    [
+     {
+      "node": "Report Writer",
+      "type": "ai_tool",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

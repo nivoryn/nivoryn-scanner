@@ -96,6 +96,12 @@ const POSITIVE: Case[] = [
     titleIncludes: ["Run shell", "Send reply", "Remote tools"],
   },
   {
+    fixture: "NIV-019-n8n-untrusted/positive",
+    rule: "NIV-019",
+    min: 3,
+    titleIncludes: ['"Send report"', '"Fetch page"', '"Post on LinkedIn"'],
+  },
+  {
     fixture: "NIV-018-n8n-approval/positive",
     rule: "NIV-018",
     min: 3,
@@ -109,6 +115,27 @@ const POSITIVE: Case[] = [
       '"Send if email"',
       '"Send either way"',
     ],
+  },
+  {
+    // December 2026 bug hunt: checks that do not check (IF "exists", a Switch whose outputs all
+    // send, a Filter that keeps Declines, a Code node that only mentions "approved", a negated IF
+    // wired the wrong way, a second approval) and an approval that continues on error.
+    fixture: "NIV-018-n8n-approval/positive-checks",
+    rule: "NIV-018",
+    min: 8,
+    titleIncludes: [
+      "runs after Decline of",
+      "runs after both Approve and Decline",
+      'Approval "Manager approval" is not checked',
+      "when the approval message fails",
+    ],
+  },
+  {
+    fixture: "NIV-017-n8n-tools/positive-send-and-wait",
+    rule: "NIV-017",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["sendAndWait"],
   },
   {
     fixture: "NIV-011-secrets/positive-n8n",
@@ -155,6 +182,7 @@ const POSITIVE: Case[] = [
 ];
 
 const NEGATIVE: { fixture: string; rule: string }[] = [
+  { fixture: "NIV-019-n8n-untrusted/negative", rule: "NIV-019" },
   { fixture: "NIV-001-shell/negative", rule: "NIV-001" },
   { fixture: "NIV-002-bypass/negative", rule: "NIV-002" },
   { fixture: "NIV-003-filesystem/negative", rule: "NIV-003" },

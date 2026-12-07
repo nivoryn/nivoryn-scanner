@@ -1,0 +1,160 @@
+{
+ "name": "decision-log",
+ "nodes": [
+  {
+   "name": "Start",
+   "type": "n8n-nodes-base.webhook",
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "b",
+    "authentication": "headerAuth"
+   }
+  },
+  {
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   }
+  },
+  {
+   "name": "Approved?",
+   "type": "n8n-nodes-base.if",
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.data.approved }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Pay refund",
+   "type": "n8n-nodes-base.stripe",
+   "parameters": {
+    "resource": "charge",
+    "operation": "create"
+   }
+  },
+  {
+   "name": "Mark rejected",
+   "type": "n8n-nodes-base.set",
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "name": "status",
+       "value": "rejected"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Log decision",
+   "type": "n8n-nodes-base.googleSheets",
+   "parameters": {
+    "operation": "append"
+   }
+  },
+  {
+   "name": "Tell requester",
+   "type": "n8n-nodes-base.gmail",
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "Your request was handled."
+   }
+  }
+ ],
+ "connections": {
+  "Start": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Approved?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved?": {
+   "main": [
+    [
+     {
+      "node": "Pay refund",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Mark rejected",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pay refund": {
+   "main": [
+    [
+     {
+      "node": "Log decision",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Mark rejected": {
+   "main": [
+    [
+     {
+      "node": "Log decision",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Log decision": {
+   "main": [
+    [
+     {
+      "node": "Tell requester",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

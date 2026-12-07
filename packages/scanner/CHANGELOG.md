@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.0 (7 December 2026)
+
+- **NIV-011 reads `=`-prefixed literals and keys after URL expressions (n8n).** A value like
+  `=abc123…` with no `{{ }}` is sent as written and is now checked; `?q={{ $json.x }}&apikey=…` no
+  longer hides the key. Found by a blind sample of other scanners' alarms.
+- **NIV-019 reports outside input pasted into SQL (n8n).** A MySQL, Postgres, SQL Server, Oracle or
+  similar node whose query text has `{{ }}` reading a webhook, form or other outside trigger's data,
+  with no quote escaping or number conversion.
+- **NIV-017 reads read-only tools correctly (n8n).** A POST to a search, scrape or crawl endpoint, a
+  community MCP client pinned to a read tool, a community node with a fixed read operation, and a
+  sub-workflow tool whose name says it only reads are no longer reported. A write by an agent that
+  only a schedule or a manual run starts is LOW. From a blind labelled sample where NIV-017 was 0 of 6.
+- **New rule NIV-019: outside input steers an outbound action (n8n).** Reports AI-written text that
+  an anonymous form, webhook or public chat can steer and that is then emailed or texted to an
+  address taken from that input, or posted publicly, with no human review between the AI node and
+  the send. It also reports HTTP Request nodes whose host comes from outside input (SSRF), HIGH when
+  the request carries a stored login. Chatbots answering in the same chat, fixed recipients, sends
+  behind an approval, hosts written into the expression and hosts read from the deployer's own
+  config node are not reported.
+- **NIV-015:** an Execute Command or SSH node that only manual, scheduled or instance triggers can
+  start is MEDIUM (was HIGH); started by a webhook, form, email or other outside trigger it stays
+  HIGH.
+- **NIV-017:** MCP Client tools pinned to named tools are classified by the tool names (all read
+  verbs: not reported; "send", "delete", "create" …: rated by that effect) instead of "calls other
+  tools".
+- **NIV-016:** an unauthenticated MCP Server Trigger whose tools only read and use no stored login is
+  LOW (was MEDIUM).
+- **NIV-011:** a key pattern no longer matches inside a word (a Notion page slug, a path such as
+  `hooks/ask-before-risky-commands.sh`), a format example cut short with "..." or "…" is not a
+  credential, and Context7 keys (`ctx7sk-`) have their own pattern.
+
 ## 0.1.4 (December 2026)
 
 - **Baselines: fail CI only on new findings.** `nivoryn scan --baseline <file>` compares the scan

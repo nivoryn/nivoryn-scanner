@@ -1,0 +1,76 @@
+{
+ "name": "Config host",
+ "nodes": [
+  {
+   "name": "Webhook",
+   "type": "n8n-nodes-base.webhook",
+   "parameters": {
+    "path": "y"
+   },
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Config",
+   "type": "n8n-nodes-base.set",
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "name": "base",
+       "value": "https://erp.example.com",
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Sync",
+   "type": "n8n-nodes-base.httpRequest",
+   "parameters": {
+    "url": "={{ $('Config').item.json.base }}/api/sync"
+   },
+   "id": "n2",
+   "position": [
+    400,
+    0
+   ],
+   "typeVersion": 1
+  }
+ ],
+ "connections": {
+  "Webhook": {
+   "main": [
+    [
+     {
+      "node": "Config",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Config": {
+   "main": [
+    [
+     {
+      "node": "Sync",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}

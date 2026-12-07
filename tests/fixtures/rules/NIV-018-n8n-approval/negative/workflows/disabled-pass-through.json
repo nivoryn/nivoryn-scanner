@@ -1,0 +1,109 @@
+{
+ "name": "disabled-pass-through",
+ "nodes": [
+  {
+   "name": "Start",
+   "type": "n8n-nodes-base.webhook",
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "d",
+    "authentication": "headerAuth"
+   }
+  },
+  {
+   "name": "Limit",
+   "type": "n8n-nodes-base.limit",
+   "parameters": {},
+   "disabled": true
+  },
+  {
+   "name": "Ask approval",
+   "type": "n8n-nodes-base.gmail",
+   "parameters": {
+    "operation": "sendAndWait",
+    "sendTo": "owner@example.com",
+    "message": "Approve?",
+    "approvalOptions": {
+     "values": {
+      "approvalType": "double"
+     }
+    }
+   }
+  },
+  {
+   "name": "Approved?",
+   "type": "n8n-nodes-base.if",
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.data.approved }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Send to customer",
+   "type": "n8n-nodes-base.gmail",
+   "parameters": {
+    "operation": "send",
+    "sendTo": "={{ $json.email }}",
+    "message": "x"
+   }
+  }
+ ],
+ "connections": {
+  "Start": {
+   "main": [
+    [
+     {
+      "node": "Limit",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Limit": {
+   "main": [
+    [
+     {
+      "node": "Ask approval",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask approval": {
+   "main": [
+    [
+     {
+      "node": "Approved?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved?": {
+   "main": [
+    [
+     {
+      "node": "Send to customer",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  }
+ }
+}

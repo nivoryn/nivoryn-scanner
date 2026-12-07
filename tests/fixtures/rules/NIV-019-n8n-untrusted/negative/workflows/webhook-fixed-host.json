@@ -1,0 +1,68 @@
+{
+ "name": "Fixed host",
+ "nodes": [
+  {
+   "name": "Webhook",
+   "type": "n8n-nodes-base.webhook",
+   "parameters": {
+    "path": "x"
+   },
+   "id": "n0",
+   "position": [
+    0,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Lookup",
+   "type": "n8n-nodes-base.httpRequest",
+   "parameters": {
+    "url": "={{ 'https://api.example.com/items/' + $json.body.id }}"
+   },
+   "id": "n1",
+   "position": [
+    200,
+    0
+   ],
+   "typeVersion": 1
+  },
+  {
+   "name": "Lookup 2",
+   "type": "n8n-nodes-base.httpRequest",
+   "parameters": {
+    "url": "=https://api.example.com/v1/{{ $json.body.id }}"
+   },
+   "id": "n2",
+   "position": [
+    400,
+    0
+   ],
+   "typeVersion": 1
+  }
+ ],
+ "connections": {
+  "Webhook": {
+   "main": [
+    [
+     {
+      "node": "Lookup",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Lookup": {
+   "main": [
+    [
+     {
+      "node": "Lookup 2",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ }
+}
