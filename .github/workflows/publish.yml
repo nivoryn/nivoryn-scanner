@@ -89,7 +89,10 @@ jobs:
           test -f "$NAME"
           test "$(ls nivoryn-*.tgz | wc -l)" -eq 1
           echo "$SHA256  $NAME" | sha256sum -c -
-          tar -tzf "$NAME" | grep -qx 'package/dist/cli.js'
+          # List to a file first: `grep -q` stops reading early, and under pipefail tar's write error
+          # would fail this step even when the file is there (run 48097436254, attempt 2).
+          tar -tzf "$NAME" > contents.txt
+          grep -qx 'package/dist/cli.js' contents.txt
       - run: npm install -g npm@11.21.3
       - name: Stage the release on npm
         env:

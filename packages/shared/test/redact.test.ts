@@ -419,7 +419,9 @@ describe("hostile input stays fast", () => {
     const start = performance.now();
     redactText(text);
     detectSecretFormats(text);
-    expect(performance.now() - start).toBeLessThan(2000);
+    // About 1 s locally, about 2 s on a GitHub runner. Catastrophic backtracking takes minutes,
+    // so 5 s still catches it without failing a release build on a slow runner.
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 });
 
