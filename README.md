@@ -44,15 +44,28 @@ PDF output (`--format pdf`) renders the HTML report in a headless Chromium. Inst
 
 ### What it reads
 
-The scanner never crawls your disk. It checks these explicit locations only, and reports each one as evaluated, invalid or unreadable:
+The scanner never crawls your disk. It checks these locations only, and reports each one as
+evaluated, invalid, unreadable or skipped. Symbolic links that point outside the project are not
+followed, and files larger than 5 MB are not read.
 
-| Product                    | Files                                                                                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Claude Code (project)      | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.claude/agents/*.md`                                                                                                                                     |
-| Claude Code (user, opt-in) | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/agents/*.md`                                                                                                                                                           |
-| Claude Desktop             | `claude_desktop_config.json` (project copy); OS-standard location with `--include-user-config`                                                                                                                                 |
-| Generic MCP                | `mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json` (user, opt-in: `~/.cursor/mcp.json`, `~/.gemini/settings.json`, `~/.codeium/windsurf/mcp_config.json`) |
-| n8n                        | Exported workflow JSON in the project root, `workflows/`, `n8n/`, `.n8n/` (one level deep), or files passed with `--file`                                                                                                      |
+<!-- read-paths:begin (kept in sync with packages/scanner/src by audit-lead-docs-paths.test.ts) -->
+
+| Product                                | In the project (always)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | User level (only with `--include-user-config`)                                                                                                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code                            | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.claude/agents/*.md`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `~/.claude/settings.json`, `~/.claude.json`, `~/.claude/agents/*.md`                                                                                                                                                       |
+| Claude Desktop                         | `claude_desktop_config.json` (project copy)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `Claude/claude_desktop_config.json` in the app-data folder¹                                                                                                                                                                |
+| Codex CLI                              | `.codex/config.toml`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`)                                                                                                                                                                      |
+| Gemini CLI                             | `.gemini/settings.json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `~/.gemini/settings.json`                                                                                                                                                                                                  |
+| VS Code                                | `.vscode/mcp.json`; `.vscode/settings.json` only when it holds agent settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `Code/User/settings.json`, `Code/User/mcp.json`, `Code - Insiders/User/settings.json` and `Code - Insiders/User/mcp.json` in the app-data folder¹                                                                          |
+| Cursor                                 | `.cursor/mcp.json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `~/.cursor/mcp.json`                                                                                                                                                                                                       |
+| Windsurf                               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `~/.codeium/windsurf/mcp_config.json`                                                                                                                                                                                      |
+| Roo Code, Kiro, other MCP clients      | `.roo/mcp.json`, `.kiro/settings/mcp.json`, `mcp.json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `~/.kiro/settings/mcp.json`                                                                                                                                                                                                |
+| Instruction files, commands and skills | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`; the files in `.cursor/rules/`, `.github/instructions/`, `.github/prompts/`, `.claude/rules/`, `.windsurf/rules/`, `.clinerules/`, `.roo/rules/`, `.kiro/steering/` (one level, at most 100 per folder); `.claude/commands/` (four levels, at most 100 files); `.claude/skills/*/SKILL.md`; files that `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `AGENTS.md` and `.claude/rules/` import with `@path`, inside the project only (at most 5 hops and 50 files). The `allowed-tools` of commands and skills are checked like `permissions.allow` | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.claude/commands/*.md` (four levels), `~/.claude/skills/*/SKILL.md`; `@~/` imports and the imports of `~/.claude/CLAUDE.md`, inside the home folder |
+| n8n                                    | Every `*.json` directly in the project root is opened and parsed to find workflow exports (only workflow exports are evaluated; `package-lock.json` and `npm-shrinkwrap.json` are skipped); `*.json` in `workflows/`, `n8n/`, `.n8n/` and up to two levels of sub-folders under them (at most 500 files); files passed with `--file`                                                                                                                                                                                                                                                                                                                                                                                                             |                                                                                                                                                                                                                            |
+
+¹ The app-data folder is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_CONFIG_HOME` (default `~/.config`) on Linux.
+
+<!-- read-paths:end -->
 
 ## Rules
 
@@ -77,6 +90,8 @@ The scanner never crawls your disk. It checks these explicit locations only, and
 | NIV-017 | n8n agent tools with side effects                      | MEDIUM           | heuristic     |
 | NIV-018 | n8n approval step that doesn't stop the action         | MEDIUM           | heuristic     |
 | NIV-019 | n8n outside input steers a send, a request or SQL      | MEDIUM           | heuristic     |
+| NIV-020 | Hidden text in instructions or configuration           | HIGH             | static        |
+| NIV-021 | Instruction file tells the agent to bypass safety      | HIGH             | heuristic     |
 
 Run `nivoryn rules` for the full description, risk explanation and remediation for each rule, exactly as shipped in [`packages/rules`](packages/rules/src/rules).
 
@@ -95,15 +110,17 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.2.0
+- uses: nivoryn/nivoryn-scanner@v0.3.0
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Runs `npx nivoryn@0.2.0 scan` under the hood (pinned; set the `version` input to change it) with the inputs above, so a workflow's own `checkout`
-step must run first. See `action.yml` for every input.
+Installs `nivoryn@0.3.0` (pinned; set the `version` input to change it) into the runner's temp folder,
+outside the scanned repository, checks its npm registry signatures and runs it with the inputs above.
+A `.npmrc` or `node_modules` inside the scanned repository is never used, so a pull request cannot
+swap the scanner. A workflow's own `checkout` step must run first. See `action.yml` for every input.
 
 ### Findings in GitHub code scanning (SARIF)
 
@@ -116,7 +133,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: nivoryn/nivoryn-scanner@v0.2.0
+  - uses: nivoryn/nivoryn-scanner@v0.3.0
     with:
       format: sarif
       output: nivoryn.sarif
@@ -137,7 +154,7 @@ file:
 
 ```bash
 git clone https://github.com/OWNER/REPO.git /tmp/REPO   # a clean checkout of the default branch
-(cd /tmp/REPO && npx nivoryn@0.2.0 scan --format json -o nivoryn-baseline.json)
+npx nivoryn@0.3.0 scan --path /tmp/REPO --format json -o /tmp/REPO/nivoryn-baseline.json
 cp /tmp/REPO/nivoryn-baseline.json . && git add nivoryn-baseline.json
 ```
 
@@ -146,7 +163,7 @@ files such as `.claude/settings.local.json`, and their findings would then pass 
 file is ever committed. (Generating the baseline in a CI job on the default branch works too.)
 
 ```yaml
-- uses: nivoryn/nivoryn-scanner@v0.2.0
+- uses: nivoryn/nivoryn-scanner@v0.3.0
   with:
     fail-on: high
     baseline: nivoryn-baseline.json # relative to the repository root
@@ -177,10 +194,16 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.2.0 scan --path . --fail-on high
+npx nivoryn@0.3.0 scan --path . --fail-on high
 ```
 
-A non-zero exit blocks the commit. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
+A non-zero exit blocks the commit.
+
+**Scanning a repository you do not trust** (a pull request from a fork, a downloaded project): run
+`npx` from a neutral folder and point `--path` at the repository, for example
+`cd ~ && npx nivoryn@0.3.0 scan --path /path/to/repo`. Running `npx` inside the repository lets
+its own `.npmrc` and `node_modules` decide which package runs. The scanner itself never runs
+anything it finds. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
 is for pointing at _extra_ files outside the scanned directory (e.g. an n8n export living elsewhere),
 not an alternate way to target a single MCP config.
 
@@ -189,7 +212,7 @@ not an alternate way to target a single MCP config.
 This is a small pnpm workspace with four packages, each reflecting a real module boundary:
 
 - [`packages/shared`](packages/shared) — shared types, the JSON report schema (Zod), ID generation and secret redaction.
-- [`packages/rules`](packages/rules) — the 19 detection rules (`NIV-001`..`NIV-019`), the rule engine, and config-model parsing for MCP clients and n8n workflows.
+- [`packages/rules`](packages/rules) — the 21 detection rules (`NIV-001`..`NIV-021`), the rule engine, and config-model parsing for MCP clients and n8n workflows.
 - [`packages/report-engine`](packages/report-engine) — renders a scan into HTML, PDF or JSON reports.
 - [`packages/scanner`](packages/scanner) — file discovery, the scan pipeline and the `nivoryn` CLI.
 

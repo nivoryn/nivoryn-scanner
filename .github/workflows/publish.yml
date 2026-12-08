@@ -14,28 +14,75 @@ name: Publish to npm
 # `pnpm pack` rewrites workspace:* dependencies; `npm stage` needs npm >= 11.15.0, Node >= 22.14.
 # Actions are pinned by commit and nothing is cached: a release build must not depend on a tag
 # someone can move or on a cache another workflow could have written.
+#
+# Two jobs. `build` installs, builds, tests and packs with NO publish rights (no id-token), so a
+# compromised dependency or test cannot mint an npm token. `publish` gets id-token, runs in the
+# `npm-release` environment (add a required reviewer under Settings -> Environments), and runs no
+# repository or dependency code: it only checks the tarball's hash and stages it. The tarball moves
+# between the jobs as a job output, so no extra third-party action is needed.
 on:
   workflow_dispatch: {}
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      name: ${{ steps.pack.outputs.name }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          registry-url: "https://registry.npmjs.org"
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r run build
       - run: npx vitest run
-      - run: pnpm pack
+      - id: pack
         working-directory: packages/scanner
+        run: |
+          set -euo pipefail
+          pnpm pack
+          file=$(ls nivoryn-*.tgz)
+          size=$(stat -c %s "$file")
+          if [ "$size" -gt 700000 ]; then echo "::error::$file is $size bytes; too big for a job output"; exit 1; fi
+          {
+            echo "name=$file"
+            echo "sha256=$(sha256sum "$file" | cut -d' ' -f1)"
+            echo "tarball=$(base64 -w0 "$file")"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+      - name: Restore and check the tarball
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          NAME: ${{ needs.build.outputs.name }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          case "$NAME" in nivoryn-[0-9]*.tgz) ;; *) echo "::error::unexpected tarball name"; exit 1 ;; esac
+          printf '%s' "$TARBALL" | base64 -d > "$NAME"
+          echo "$SHA256  $NAME" | sha256sum -c -
+          tar -tzf "$NAME" | grep -qx 'package/dist/cli.js'
       - run: npm install -g npm@11.21.3
-      - run: npm stage publish ./nivoryn-*.tgz --access public --provenance
-        working-directory: packages/scanner
+      - name: Stage the release on npm
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+        run: npm stage publish "./$NAME" --access public --provenance

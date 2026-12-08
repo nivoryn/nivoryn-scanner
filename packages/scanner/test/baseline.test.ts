@@ -441,19 +441,28 @@ describe("edits between the baseline and the scan", () => {
     for (const base of [same, older]) {
       const r = await compare(dir, base);
       expect(r.code).toBe(1);
+      const expected = [
+        'Access to a credential location is auto-approved ("Read(~/.aws/**)")',
+        dangerous("Bash(sudo:*)"),
+        'Filesystem MCP server "filesystem" can access "/"',
+      ];
+      // Same scanner version: the evidence (the configured value) is compared too, so the
+      // unpinned-package finding of "filesystem", whose launch command changed, is also new.
+      if (base === same)
+        expected.push(
+          'MCP server "filesystem" runs an unpinned package (npx @modelcontextprotocol/server-filesystem)',
+        );
       expect(
         r.out.findings
           .filter((f) => f.baselineState === "new")
           .map((f) => f.title)
           .sort(),
-      ).toEqual(
-        [
-          'Access to a credential location is auto-approved ("Read(~/.aws/**)")',
-          dangerous("Bash(sudo:*)"),
-          'Filesystem MCP server "filesystem" can access "/"',
-        ].sort(),
+      ).toEqual(expected.sort());
+      expect(r.counts).toEqual(
+        base === same
+          ? { new: 4, unchanged: 15, updated: 0, absent: 4 }
+          : { new: 3, unchanged: 16, updated: 0, absent: 3 },
       );
-      expect(r.counts).toEqual({ new: 3, unchanged: 16, updated: 0, absent: 3 });
     }
   });
 

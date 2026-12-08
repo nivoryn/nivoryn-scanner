@@ -1,0 +1,4 @@
+# Made-up example: approvals and sandbox both off.
+model = "example-model"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"

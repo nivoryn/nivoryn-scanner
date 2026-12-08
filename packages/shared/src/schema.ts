@@ -34,6 +34,12 @@ export const findingSchema = z.object({
   reviewerNote: z.string().optional(),
   server: z.string().optional(),
   baselineState: z.enum(["new", "unchanged", "updated"]).optional(),
+  standards: z
+    .object({
+      cwe: z.array(z.string().regex(/^CWE-\d{1,5}$/)).max(8),
+      owasp: z.array(z.string().regex(/^(?:LLM(?:0[1-9]|10):20\d\d|ASI(?:0[1-9]|10))$/)).max(8),
+    })
+    .optional(),
 });
 
 export const scanResultSchema = z.object({
@@ -62,6 +68,7 @@ export const scanResultSchema = z.object({
       status: z.enum(["evaluated", "not_applicable"]),
       sourcesEvaluated: z.number(),
       findings: z.number(),
+      failedSources: z.number().optional(),
     }),
   ),
   summary: z.object({

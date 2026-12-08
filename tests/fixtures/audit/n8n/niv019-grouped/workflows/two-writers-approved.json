@@ -1,0 +1,122 @@
+{
+  "name": "Two writers, approved before sending",
+  "nodes": [
+    {
+      "name": "Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2,
+      "parameters": {
+        "formTitle": "Ask us"
+      }
+    },
+    {
+      "name": "Draft",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "parameters": {
+        "text": "={{ $json.question }}"
+      }
+    },
+    {
+      "name": "Polish",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "parameters": {
+        "text": "={{ $json.text }}"
+      }
+    },
+    {
+      "name": "Lookup",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "https://api.example.test/kb"
+      }
+    },
+    {
+      "name": "Ask",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": "C0FAKE",
+        "message": "={{ $json.output }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        }
+      }
+    },
+    {
+      "name": "Send answer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Form').item.json.email }}",
+        "subject": "Your answer",
+        "message": "={{ $json.output }}"
+      }
+    }
+  ],
+  "connections": {
+    "Form": {
+      "main": [
+        [
+          {
+            "node": "Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft": {
+      "main": [
+        [
+          {
+            "node": "Polish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Polish": {
+      "main": [
+        [
+          {
+            "node": "Ask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup": {
+      "ai_tool": [
+        [
+          {
+            "node": "Polish",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask": {
+      "main": [
+        [
+          {
+            "node": "Send answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

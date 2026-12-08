@@ -1,0 +1,17 @@
+# Weekly update proposals for pinned GitHub Actions and npm dependencies. A new version must be at
+# least 7 days old before it is proposed, so a hijacked release has time to be caught and pulled.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

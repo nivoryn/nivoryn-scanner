@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "corp": {
+      "httpUrl": "https://svc:${MCP_PASSWORD}@mcp.acme-corp.example/mcp"
+    }
+  }
+}

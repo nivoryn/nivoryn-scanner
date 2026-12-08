@@ -1,13 +1,15 @@
 import pc from "picocolors";
 import type { ScanResult, Severity } from "@nivoryn/shared";
-import { BRAND, SEVERITIES } from "@nivoryn/shared";
+import { BRAND, neutralizeText, SEVERITIES } from "@nivoryn/shared";
 
 type Colors = ReturnType<typeof pc.createColors>;
 
 /** A string read from a file, safe to print: no control characters (terminal escapes), bounded. */
 export function printable(text: string, max = 120): string {
+  // Invisible characters become visible markers and CI log commands are broken up first; then
+  // the remaining control bytes (tab, newline) are replaced so each item stays on one line.
   // eslint-disable-next-line no-control-regex
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+  const clean = neutralizeText(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 

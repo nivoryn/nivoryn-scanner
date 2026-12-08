@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "deny": ["Read(./.env)", "Read(./.env.*)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "jq -c . >> \"$CLAUDE_PROJECT_DIR\"/.claude/tool-log.jsonl" }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"use the wrapper\"}}'"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if jq -e '.tool_name == \"Read\"' >/dev/null; then echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}'; else echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\"}}'; fi"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [{ "type": "command", "command": "npx prettier --write \"$CLAUDE_FILE_PATHS\"" }]
+      }
+    ]
+  },
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+    "ANTHROPIC_VERTEX_BASE_URL": "https://us-east5-aiplatform.googleapis.com/v1",
+    "ANTHROPIC_BEDROCK_BASE_URL": "${BEDROCK_ENDPOINT}",
+    "DISABLE_TELEMETRY": "1"
+  },
+  "statusLine": { "type": "command", "command": "~/.claude/statusline.sh" }
+}

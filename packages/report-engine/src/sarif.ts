@@ -38,6 +38,19 @@ const SECURITY_SEVERITY: Record<Severity, string> = {
 
 const DOCS = "https://getnivoryn.com/docs";
 
+/**
+ * CodeQL's tag convention ("external/cwe/cwe-079"), which GitHub code scanning shows as CWE labels
+ * and lets users filter by, plus the OWASP IDs ("external/owasp/llm03:2026").
+ */
+export function standardTags(meta: Pick<RuleMetadata, "standards">): string[] {
+  const s = meta.standards;
+  if (!s) return [];
+  return [
+    ...s.cwe.map((c) => `external/cwe/cwe-${c.replace(/^CWE-/, "").padStart(3, "0")}`),
+    ...s.owasp.map((o) => `external/owasp/${o.toLowerCase()}`),
+  ];
+}
+
 function ruleDescriptor(meta: RuleMetadata) {
   return {
     id: meta.id,
@@ -51,11 +64,25 @@ function ruleDescriptor(meta: RuleMetadata) {
     helpUri: `${DOCS}#${meta.id}`,
     defaultConfiguration: { level: LEVEL[meta.defaultSeverity] },
     properties: {
-      tags: ["security", "ai-agent"],
+      tags: ["security", "ai-agent", ...standardTags(meta)],
       "security-severity": SECURITY_SEVERITY[meta.defaultSeverity],
       precision: meta.method === "heuristic" ? "medium" : "high",
     },
   };
+}
+
+/**
+ * SARIF 2.1.0 (3.11.6): a plain-text message may embed links as [text](target), and literal "[",
+ * "]" and "\\" must be escaped. File names and finding titles come from the scanned repository, so
+ * escape them: an alert must not carry a link the repository author chose.
+ */
+export function sarifText(text: string): string {
+  return text.replace(/[\\[\]]/g, (c) => `\\${c}`);
+}
+
+/** A relative path as a URI reference: each segment percent-encoded ("#", "%", spaces). */
+export function sarifUri(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
 }
 
 function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
@@ -69,11 +96,11 @@ function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
     // Never "absent": GitHub would raise a fixed finding as an alert. A finding the baseline did
     // not classify counts as new (fail closed).
     ...(withBaseline ? { baselineState: (f.baselineState ?? "new") satisfies BaselineState } : {}),
-    message: { text: `${f.title}\n\nFix: ${f.remediation}` },
+    message: { text: sarifText(`${f.title}\n\nFix: ${f.remediation}`) },
     locations: [
       {
         physicalLocation: {
-          artifactLocation: { uri: ev.file, uriBaseId: "%SRCROOT%" },
+          artifactLocation: { uri: sarifUri(ev.file), uriBaseId: "%SRCROOT%" },
           region: { startLine: ev.line ?? 1 },
         },
       },
@@ -103,7 +130,9 @@ export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
     notifications.push({
       level: "warning",
       message: {
-        text: `${s.displayPath} could not be evaluated (${s.detail ?? s.status}). Treat it as unreviewed, not as safe.`,
+        text: sarifText(
+          `${s.displayPath} could not be evaluated (${s.detail ?? s.status}). Treat it as unreviewed, not as safe.`,
+        ),
       },
     });
   }

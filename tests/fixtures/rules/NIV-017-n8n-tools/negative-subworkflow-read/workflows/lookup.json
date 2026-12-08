@@ -1,0 +1,247 @@
+{
+ "id": "SubReadOnly00001",
+ "name": "Lookup",
+ "nodes": [
+  {
+   "parameters": {
+    "workflowInputs": {
+     "values": [
+      {
+       "name": "operation"
+      },
+      {
+       "name": "task"
+      }
+     ]
+    }
+   },
+   "id": "id-95b56d12",
+   "name": "When called",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "dataToSave": {
+     "values": [
+      {
+       "key": "task",
+       "value": "={{ $json.task }}"
+      }
+     ]
+    }
+   },
+   "id": "id-6f08a6dc",
+   "name": "Log call",
+   "type": "n8n-nodes-base.executionData",
+   "typeVersion": 1,
+   "position": [
+    220,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "id": "a1",
+       "name": "operation",
+       "value": "={{ $json.operation }}",
+       "type": "string"
+      },
+      {
+       "id": "a2",
+       "name": "task",
+       "value": "={{ $json.task.trim() }}",
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "id": "id-d5e58683",
+   "name": "Normalise",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    220,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "rules": {
+     "values": [
+      {
+       "conditions": {
+        "options": {
+         "caseSensitive": true,
+         "typeValidation": "strict",
+         "version": 2
+        },
+        "combinator": "and",
+        "conditions": [
+         {
+          "leftValue": "={{ $json.operation }}",
+          "rightValue": "status",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "renameOutput": true,
+       "outputKey": "status"
+      },
+      {
+       "conditions": {
+        "options": {
+         "caseSensitive": true,
+         "typeValidation": "strict",
+         "version": 2
+        },
+        "combinator": "and",
+        "conditions": [
+         {
+          "leftValue": "={{ $('Normalise').first().json.operation }}",
+          "rightValue": "purge",
+          "operator": {
+           "type": "string",
+           "operation": "equals"
+          }
+         }
+        ]
+       },
+       "renameOutput": true,
+       "outputKey": "purge"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "id": "id-430d3207",
+   "name": "Operation",
+   "type": "n8n-nodes-base.switch",
+   "typeVersion": 3.2,
+   "position": [
+    440,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "url": "https://status.example.com/api/v1/state"
+   },
+   "id": "id-295f8122",
+   "name": "Fetch status",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    660,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "assignments": {
+     "assignments": []
+    }
+   },
+   "id": "id-ea5c1a20",
+   "name": "Shape",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    880,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "method": "DELETE",
+    "url": "https://status.example.com/api/v1/cache"
+   },
+   "id": "id-0e7d9348",
+   "name": "Purge cache",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    660,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "When called": {
+   "main": [
+    [
+     {
+      "node": "Log call",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Log call": {
+   "main": [
+    [
+     {
+      "node": "Normalise",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalise": {
+   "main": [
+    [
+     {
+      "node": "Operation",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Operation": {
+   "main": [
+    [
+     {
+      "node": "Fetch status",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Purge cache",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Fetch status": {
+   "main": [
+    [
+     {
+      "node": "Shape",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

@@ -1,4 +1,5 @@
 import {
+  credentialPathSegments,
   detectSecretFormats,
   isSecretLikeKey,
   isVariableReference,
@@ -15,6 +16,7 @@ import {
   lineAt,
   mcpServersOf,
   PLACEHOLDER_RE,
+  textOf,
   type ParsedDocument,
 } from "../model";
 
@@ -57,11 +59,79 @@ export function isPlaceholderSecret(value: string): boolean {
   return (
     !v ||
     PLACEHOLDER_RE.test(v) ||
-    /[<[{]|your|_here\b|placeholder|replace|insert|x{4,}/i.test(v) || // <token>, [token], {TOKEN}
-    /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(v) || // an environment-variable name, not a value
+    /_here\b|placeholder|replace|insert|x{4,}|change[-_ ]?me|changeit/i.test(v) ||
+    // <token>, [token], {TOKEN}, {{ secrets.X }}: a name in brackets. A bracket inside a generated
+    // password ("k8#Lm<2pQ9!vX{4zT") is not one, and neither is a value that starts a JSON structure.
+    /<[^<>]{0,64}>|\[[A-Za-z_][^[\]]{0,64}\]|\{\{?\s{0,4}[A-Za-z_$][^{}]{0,64}\}/.test(v) ||
+    /^[[{]/.test(v) ||
+    // "your" as a word ("your-api-key", "sk-your-key", "enterYourKeyHere"), not inside a random key
+    /(?:^|[^A-Za-z0-9])your/i.test(v) ||
+    /[a-z]Your[A-Z_-]|YOUR/.test(v) ||
+    isEnvVarName(v) || // an environment-variable name, not a value
     /^(api[_-]?key|token|secret|password|pat|access[_-]?token)$/i.test(v) || // the field's own name
     /^__\w+__$/.test(v) || // a marker such as "__schema_init__"
     /\s/.test(v) // prose ("add tavily token"), not a credential
+  );
+}
+
+/**
+ * "GITHUB_PERSONAL_ACCESS_TOKEN", "OAUTH2_CLIENT_SECRET": upper-case words joined by "_". A part that
+ * mixes many letters and digits ("PROD_9F8A7B6C5D4E3F2A") is a generated value, not a word.
+ */
+function isEnvVarName(v: string): boolean {
+  if (!/^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(v)) return false;
+  return !v
+    .split("_")
+    .some((p) => p.length >= 8 && /[0-9].*[0-9]/.test(p) && /[A-Z].*[A-Z]/.test(p));
+}
+
+/** A key that holds a password or passphrase: PGPASSWORD, DB_PASS, MYSQL_PWD, VAULT_PASSPHRASE. */
+function isPasswordKey(key: string): boolean {
+  const last = keyWords(key).at(-1) ?? "";
+  return /^(pass|passwd|pwd)$|(password|passphrase)$/.test(last);
+}
+
+/** Default and example passwords that are not anyone's credential. */
+const WEAK_DEFAULT_RE =
+  /pass(word)?|passwd|secret|change|example|sample|test|demo|admin|root|default|guest|user|postgres|mysql|redis|mongo|qwerty|letmein|welcome|12345|dev|local/i;
+/** Also in leetspeak: P@ssw0rd, W3lc0me!, Adm1n (1 read as i and as l). */
+function weakDefault(v: string): boolean {
+  if (WEAK_DEFAULT_RE.test(v)) return true;
+  const leet = v
+    .replace(/[@4]/g, "a")
+    .replace(/[$5]/g, "s")
+    .replace(/0/g, "o")
+    .replace(/3/g, "e")
+    .replace(/7/g, "t");
+  return (
+    WEAK_DEFAULT_RE.test(leet.replace(/[1!]/g, "i")) ||
+    WEAK_DEFAULT_RE.test(leet.replace(/[1!]/g, "l"))
+  );
+}
+
+/** Words that make a spaced value an instruction ("set in the env file") rather than a passphrase. */
+const NOT_PASSPHRASE_WORDS = new Set(
+  "your here enter set use see the a an in on of to from with for is are be not no none required optional env environment file variable var value values password passwd passphrase secret key token example sample placeholder change replace insert todo tbd vault keychain manager default same as eg must should will put add get leave empty blank this that it".split(
+    " ",
+  ),
+);
+
+/** "correct horse battery staple": three to eight plain words, none of them an instruction word. */
+function isPassphrase(v: string): boolean {
+  const t = v.trim();
+  // A WordPress application password: six groups of four letters and digits ("abcd EFGH 1234 …").
+  if (/^([A-Za-z0-9]{4} ){5}[A-Za-z0-9]{4}$/.test(t) && /[0-9]/.test(t)) return true;
+  const words = t.split(/\s+/);
+  return (
+    t.length >= 16 &&
+    t.length <= 256 &&
+    words.length >= 3 &&
+    words.length <= 8 &&
+    // Plain words only: "y0ur app1 p4ss w0rd" is a template's stand-in, not a passphrase.
+    words.every((w) => /^[A-Za-z]{2,}[.,!]?$/.test(w)) &&
+    !words.some((w) => NOT_PASSPHRASE_WORDS.has(w.toLowerCase().replace(/[.,!]+$/, ""))) &&
+    // The best-known example passphrase of all (xkcd 936).
+    t.toLowerCase() !== "correct horse battery staple"
   );
 }
 
@@ -96,11 +166,26 @@ export function secretParts(value: string): string[] {
   ];
 }
 
+/**
+ * True if the value contains a variable reference: "${NAME}" (also "${env:NAME}", "${{ secrets.X }}")
+ * anywhere, or "$NAME" standing as its own word ("Bearer $TOKEN", "postgres://u:$PGPASS@db"). A "$"
+ * inside a run of letters and digits is part of a literal: "9fK$Wq2zLp8vNx" is a password (frozen
+ * case C19). Both tests are linear: the gaps are bounded and stop at the next "$" or brace.
+ */
+function embedsReference(v: string): boolean {
+  return (
+    /\$\{\{?[^{}$]{1,256}\}/.test(v) ||
+    /(?:^|[^A-Za-z0-9_$])\$[A-Z_][A-Z0-9_]{0,127}(?![A-Za-z0-9_])/.test(v)
+  );
+}
+
 /** Classify a literal value found under a key. Returns undefined if it is not a likely secret. */
 export function classifySecret(key: string, value: unknown): Classified | undefined {
   if (typeof value !== "string") return undefined;
   const v = value.trim();
   if (!v || isVariableReference(v) || PLACEHOLDER_RE.test(v)) return undefined;
+  // A public blockchain address (an ERC-20 contract, a wallet), not a key.
+  if (/^0x[0-9a-fA-F]{40}$/.test(v)) return undefined;
   if (keyWords(key).some((w) => /^cookies?$/.test(w)) && cookieSecrets(v).length) {
     return {
       severity: "MEDIUM",
@@ -110,7 +195,7 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
     };
   }
   // Values that embed a variable reference (e.g. "Bearer ${TOKEN}") are references, not literals.
-  if (/\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*/.test(v) && !detectSecretFormats(v).length) return undefined;
+  if (embedsReference(v) && !detectSecretFormats(v).length) return undefined;
   const formats = detectSecretFormats(v);
   if (formats.length) {
     return {
@@ -134,6 +219,28 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
       reason: "literal value under a secret-like key name",
     };
   }
+  // Passwords are often shorter than generated keys ("Winter2024!") or several words. Only under a
+  // password key, with letters and a digit or symbol, and not a default such as "admin123".
+  if (isPasswordKey(key)) {
+    const passphrase = /\s/.test(v) && isPassphrase(v);
+    const short =
+      v.length >= 8 &&
+      v.length < 12 &&
+      /[A-Za-z]/.test(v) &&
+      /[^A-Za-z]/.test(v) &&
+      !weakDefault(v) &&
+      !isPlaceholderSecret(v) &&
+      !isFilePath(v);
+    if (passphrase || short)
+      return {
+        severity: "MEDIUM",
+        confidence: "medium",
+        method: "heuristic",
+        reason: passphrase
+          ? "literal passphrase under a password key name"
+          : "literal password under a password key name",
+      };
+  }
   return undefined;
 }
 
@@ -147,6 +254,82 @@ function literalFormats(text: string): string[] {
       (PLACEHOLDER_RE.test(m[1]!.replace(/["')]+$/, "")) || isVariableReference(m[1]!))
     );
   });
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/**
+ * URLs written inside a shell string, at most 16: the text from "https://" up to a blank, a quote or
+ * a shell operator. Linear: each URL ends where the next one could start at the earliest.
+ */
+function urlsIn(text: string): string[] {
+  if (!/\s/.test(text)) return [];
+  const out: string[] = [];
+  for (const m of text.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`;|&<>()]+/gi)) {
+    out.push(m[0]);
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+/**
+ * Credentials inside a URL: a password that is not a reference, placeholder or local default, query
+ * values under secret-like names, and credential path segments (known formats, Zapier tokens).
+ */
+function urlSecrets(url: string): string[] {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return secretMatches(url);
+  }
+  const out: string[] = [];
+  const password = safeDecode(u.password);
+  if (
+    u.password &&
+    !isVariableReference(password) &&
+    !isPlaceholderSecret(password) &&
+    !localDevUrlPassword(url)
+  )
+    out.push(u.password, password);
+  // At most 256 parameters, and none shorter than any credential classifySecret reports (8): a
+  // megabyte of "a=1&" was a quarter of a million classifications.
+  let params = 0;
+  for (const pair of u.search.slice(1).split("&")) {
+    const eq = pair.indexOf("=");
+    if (eq < 0 || pair.length - eq - 1 < 8) continue;
+    if (++params > 256) break;
+    const raw = pair.slice(eq + 1);
+    const v = safeDecode(raw.replace(/\+/g, " "));
+    // Both forms: the encoded one is what other evidence (a shell string) shows.
+    if (classifySecret(safeDecode(pair.slice(0, eq)), v)) out.push(v, raw);
+  }
+  out.push(...credentialPathSegments(u));
+  return [...new Set(out)];
+}
+
+/**
+ * Header names that carry a credential although the generic key list does not know them:
+ * Ocp-Apim-Subscription-Key, X-Functions-Key, X-Key. Keys that only identify a request or a cache
+ * entry, and public keys, are not credentials.
+ */
+export function isCredentialHeaderName(name: string): boolean {
+  const words = keyWords(name);
+  const last = words.at(-1) ?? "";
+  return (
+    /^(key|apikey|token|secret|signature|password)$/.test(last) &&
+    !words.some((w) =>
+      /^(idempotency|cache|public|publishable|site|partition|sort|primary|foreign|dedup|deduplication|routing|lookup|request|trace|correlation|event|message)$/.test(
+        w,
+      ),
+    )
+  );
 }
 
 export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
@@ -167,7 +350,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           method: c.method,
           server: s.name,
           detail: `Value not shown: ${c.reason}.`,
-          secretValues: secretParts(String(value)),
+          secretValues: secretParts(textOf(value)),
           evidence: [
             evidenceAt(s.doc, [...s.path, "env", key], `${s.name} env.${key} = ${REDACTED}`),
           ],
@@ -177,7 +360,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
     for (const [key, value] of Object.entries(s.headers)) {
       const c =
         classifySecret(key, value) ??
-        (/^(authorization|x-api-key|api-key|cookie)$/i.test(key)
+        (/^(authorization|x-api-key|api-key|cookie)$/i.test(key) || isCredentialHeaderName(key)
           ? classifySecret("token", value)
           : undefined);
       if (c) {
@@ -188,11 +371,11 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           method: c.method,
           server: s.name,
           detail: `Value not shown: ${c.reason}.`,
-          secretValues: secretParts(String(value)),
+          secretValues: secretParts(textOf(value)),
           evidence: [
             evidenceAt(
               s.doc,
-              [...s.path, "headers", key],
+              [...s.path, s.headersKey, key],
               `${s.name} headers.${key} = ${REDACTED}`,
             ),
           ],
@@ -220,6 +403,32 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
               : detectSecretFormats(arg).length
                 ? classifySecret("", arg)
                 : undefined;
+      // A hosted MCP URL handed to a bridge (mcp-remote https://…?api_key=…, a Zapier token path),
+      // as the argument or inside a shell string (bash -c "npx mcp-remote https://…?api_key=…").
+      const urls =
+        c || header ? [] : /^(https?|wss?):\/\//i.test(literal) ? [literal] : urlsIn(arg);
+      if (urls.length) {
+        const inUrl = [...new Set(urls.flatMap(urlSecrets))];
+        if (inUrl.length)
+          out.push({
+            title: `Credential embedded in a URL argument of MCP server "${s.name}"`,
+            severity: "HIGH",
+            confidence: "high",
+            method: inUrl.some((v) => detectSecretFormats(v).length) ? "static" : "heuristic",
+            server: s.name,
+            detail:
+              "Value not shown. Anyone with this URL can use the server as you; command-line arguments are also visible to other local processes. Pass the key in an environment variable or a header read from one.",
+            secretValues: inUrl,
+            evidence: [
+              evidenceAt(
+                s.doc,
+                [...s.path, "args", i],
+                `${s.name} args[${i}] contains credentials (${REDACTED})`,
+              ),
+            ],
+          });
+        if (/^(https?|wss?):\/\//i.test(literal)) return;
+      }
       if (c) {
         out.push({
           title: `Literal credential in MCP server "${s.name}" command-line arguments`,
@@ -236,31 +445,19 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
       }
     });
     if (s.url) {
-      const urlSecrets: string[] = [];
-      try {
-        const u = new URL(s.url);
-        if (
-          u.password &&
-          !isVariableReference(decodeURIComponent(u.password)) &&
-          !localDevUrlPassword(s.url)
-        )
-          urlSecrets.push(u.password, decodeURIComponent(u.password));
-        for (const [k, v] of u.searchParams) if (classifySecret(k, v)) urlSecrets.push(v);
-      } catch {
-        urlSecrets.push(...secretMatches(s.url));
-      }
-      if (urlSecrets.length) {
+      const inUrl = urlSecrets(s.url);
+      if (inUrl.length) {
         out.push({
           title: `Credential embedded in MCP server "${s.name}" URL`,
           severity: "HIGH",
           confidence: "high",
           method: "static",
           server: s.name,
-          secretValues: urlSecrets,
+          secretValues: inUrl,
           evidence: [
             evidenceAt(
               s.doc,
-              [...s.path, "url"],
+              [...s.path, s.urlKey],
               `${s.name} url contains credentials (${REDACTED})`,
             ),
           ],
@@ -283,7 +480,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           confidence: c.confidence,
           method: c.method,
           detail: `Value not shown: ${c.reason}.`,
-          secretValues: secretParts(String(value)),
+          secretValues: secretParts(textOf(value)),
           evidence: [evidenceAt(doc, ["env", key], `env.${key} = ${REDACTED}`)],
         });
       }
@@ -357,11 +554,11 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
   // Agent definitions (Markdown): known formats only, anywhere in the file.
   for (const doc of docs) {
     if (doc.source.kind !== "claude-code-agent") continue;
-    for (const { name, pattern } of SECRET_PATTERNS) {
+    for (const { name, pattern, ignore } of SECRET_PATTERNS) {
       pattern.lastIndex = 0;
       const m = pattern.exec(doc.text);
       pattern.lastIndex = 0;
-      if (m) {
+      if (m && !ignore?.(doc.text, m.index)) {
         out.push({
           title: `Credential found in agent definition (${name})`,
           severity: "HIGH",

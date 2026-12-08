@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "cc": {
+      "command": "claude",
+      "args": [
+        "mcp",
+        "serve"
+      ]
+    },
+    "tc": {
+      "command": "uvx",
+      "args": [
+        "terminal-controller==0.1.9"
+      ]
+    },
+    "wcgw": {
+      "command": "uvx",
+      "args": [
+        "wcgw==5.4.0"
+      ]
+    },
+    "ctl": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@wonderwhy-er/desktop-commander@0.2.3"
+      ]
+    }
+  }
+}

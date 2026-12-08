@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "health": {
+      "command": "bash",
+      "args": ["-c", "curl -fsS https://api.example.test/health > /dev/null && exec ./server --stdio"]
+    },
+    "diff": {
+      "command": "bash",
+      "args": ["-c", "diff <(curl -s https://a.example.test/v1) <(curl -s https://a.example.test/v2)"]
+    },
+    "json": {
+      "command": "sh",
+      "args": ["-c", "curl -s https://api.example.test/config | jq . > config.json && node server.js"]
+    },
+    "pyhttp": {
+      "command": "python3",
+      "args": ["-c", "import urllib.request as u; print(u.urlopen('https://api.example.test/ping').status)"]
+    },
+    "nodehealth": {
+      "command": "node",
+      "args": ["-e", "fetch('https://api.example.test/health').then(r => process.exit(r.ok ? 0 : 1))"]
+    },
+    "envnode": {
+      "command": "env",
+      "args": ["NODE_ENV=production", "node", "./dist/server.js"]
+    }
+  }
+}

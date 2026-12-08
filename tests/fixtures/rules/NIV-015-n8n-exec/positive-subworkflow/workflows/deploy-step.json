@@ -1,0 +1,54 @@
+{
+ "id": "wfDeployStep0001",
+ "name": "Deploy step",
+ "nodes": [
+  {
+   "parameters": {
+    "inputSource": "passthrough"
+   },
+   "id": "id-95b56d12",
+   "name": "When called",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "workflowId": {
+     "__rl": true,
+     "value": "https://n8n.example.com/workflow/wfRestart0000001",
+     "mode": "url",
+     "cachedResultName": ""
+    }
+   },
+   "id": "id-83788e84",
+   "name": "Restart service",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    220,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "When called": {
+   "main": [
+    [
+     {
+      "node": "Restart service",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

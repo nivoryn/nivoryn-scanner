@@ -1,0 +1,76 @@
+{
+ "id": "SubDisabled00001",
+ "name": "Server maintenance",
+ "nodes": [
+  {
+   "parameters": {
+    "inputSource": "passthrough"
+   },
+   "id": "id-95b56d12",
+   "name": "When called",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "command": "=/opt/tasks/run.sh {{ $json.task }}"
+   },
+   "id": "id-33ba7223",
+   "name": "Run task",
+   "type": "n8n-nodes-base.executeCommand",
+   "typeVersion": 1,
+   "position": [
+    220,
+    0
+   ],
+   "disabled": true
+  },
+  {
+   "parameters": {
+    "assignments": {
+     "assignments": []
+    }
+   },
+   "id": "id-ea5c1a20",
+   "name": "Shape",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    440,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "When called": {
+   "main": [
+    [
+     {
+      "node": "Run task",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Run task": {
+   "main": [
+    [
+     {
+      "node": "Shape",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

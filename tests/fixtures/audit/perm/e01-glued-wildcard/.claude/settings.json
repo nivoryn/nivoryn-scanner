@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(* *)",
+      "Bash(sh*)",
+      "Bash(bash -c*)",
+      "Bash(python*)",
+      "Bash(sudo*)",
+      "Bash(rm*)",
+      "Bash(curl*)",
+      "Bash(git push*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}

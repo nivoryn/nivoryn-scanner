@@ -1,0 +1,5 @@
+# The table below is only read in workspace-write mode.
+sandbox_mode = "read-only"
+
+[sandbox_workspace_write]
+network_access = true

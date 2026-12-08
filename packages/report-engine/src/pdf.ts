@@ -5,10 +5,15 @@
  */
 export class PdfUnavailableError extends Error {}
 
+interface PageLike {
+  setContent(html: string, o?: object): Promise<void>;
+  pdf(o: object): Promise<Uint8Array>;
+}
+
 interface BrowserLike {
-  newPage(): Promise<{
-    setContent(html: string, o?: object): Promise<void>;
-    pdf(o: object): Promise<Uint8Array>;
+  newContext(o?: object): Promise<{
+    route(url: string, handler: (route: { abort(): Promise<void> }) => unknown): Promise<void>;
+    newPage(): Promise<PageLike>;
   }>;
   close(): Promise<void>;
 }
@@ -94,8 +99,12 @@ export async function renderPdf(
     );
   }
   try {
-    const page = await browser.newPage();
-    // The report is fully self-contained (no network resources), so JavaScript is not needed.
+    // The report is self-contained and needs neither JavaScript nor the network. Both are switched
+    // off, and every request is refused, so even an escaping bug in a report field could not run
+    // script or send report content anywhere.
+    const context = await browser.newContext({ javaScriptEnabled: false, offline: true });
+    await context.route("**/*", (route) => route.abort());
+    const page = await context.newPage();
     await page.setContent(html, { waitUntil: "load" });
     return await page.pdf({
       format: "A4",

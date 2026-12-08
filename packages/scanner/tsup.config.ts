@@ -12,8 +12,16 @@ export default defineConfig({
   platform: "node",
   clean: true,
   sourcemap: false,
-  // Internal workspace packages are bundled so the published package is self-contained.
-  noExternal: [/^@nivoryn\//],
+  // Everything is bundled: internal workspace packages and the four runtime libraries. Installing
+  // nivoryn@x.y.z then runs exactly the code that was tested and published, with no dependency
+  // resolved at install time (no version ranges, nothing to substitute). Licenses of the bundled
+  // libraries: THIRD_PARTY_LICENSES.md.
+  noExternal: [/^@nivoryn\//, "commander", "jsonc-parser", "picocolors", "zod"],
   external: ["playwright-core", "playwright"],
   define: { __NIVORYN_VERSION__: JSON.stringify(pkg.version) },
+  // commander is CommonJS and requires Node built-ins ("events", "child_process" for its
+  // sub-command feature, which nivoryn does not use): give the ES module bundle a require().
+  banner: {
+    js: 'import { createRequire as __nivorynCreateRequire } from "node:module"; const require = __nivorynCreateRequire(import.meta.url);',
+  },
 });

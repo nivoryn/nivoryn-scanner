@@ -6,13 +6,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    readFile: vi.fn(async (p: Parameters<typeof actual.readFile>[0], ...rest: unknown[]) => {
+    // The scanner opens files with open() (bounded read), so the error is raised there.
+    open: vi.fn(async (p: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
       if (String(p).endsWith(".mcp.json")) {
         const err = new Error("EACCES: permission denied") as NodeJS.ErrnoException;
         err.code = "EACCES";
         throw err;
       }
-      return (actual.readFile as (...a: unknown[]) => Promise<unknown>)(p, ...rest);
+      return (actual.open as (...a: unknown[]) => Promise<unknown>)(p, ...rest);
     }),
   };
 });

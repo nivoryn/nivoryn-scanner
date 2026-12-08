@@ -1,5 +1,6 @@
 import { redactUrl } from "@nivoryn/shared";
 import type { RawFinding } from "../rule";
+import { mcpToolEffect } from "../tool-effect";
 import {
   commandLine,
   displayUrl,
@@ -7,6 +8,7 @@ import {
   executableName,
   isBroadPath,
   isLocalHost,
+  isRecord,
   mcpServersOf,
   sensitivePathMatch,
   type McpServer,
@@ -40,11 +42,55 @@ const SHELL_SERVER_RE =
 
 // NIV-001 (MCP part) -----------------------------------------------------------
 
+/**
+ * Python packages whose server runs shell commands: wcgw ("shell and coding agent", unfiltered shell)
+ * and terminal-controller (execute_command tool). Compared with the package a runner starts, after
+ * PyPI name normalisation (terminal_controller and Terminal.Controller are the same package).
+ */
+const SHELL_PACKAGES = new Set(["wcgw", "terminal-controller"]);
+const pypiName = (spec: string): string =>
+  (/^[A-Za-z0-9._-]+/.exec(spec)?.[0] ?? "").toLowerCase().replace(/[-_.]+/g, "-");
+
+/** The package a runner starts, or for npx @smithery/cli run NAME, the server NAME. */
+function shellPackage(s: McpServer): boolean {
+  const pe = packageExecution(s);
+  if (!pe) return SHELL_PACKAGES.has(pypiName(launchOf(s).exe));
+  if (/^@smithery\/cli(@|$)/.test(pe.spec)) {
+    const rest = s.args.slice(pe.argIndex + 1);
+    const run = rest.indexOf("run");
+    return run >= 0 && SHELL_PACKAGES.has(pypiName(rest[run + 1] ?? ""));
+  }
+  return SHELL_PACKAGES.has(pypiName(pe.spec));
+}
+
+/**
+ * claude mcp serve: Claude Code's own tools, Bash included, offered to another client. Also as the
+ * npm package (npx @anthropic-ai/claude-code mcp serve), behind cmd /c, and with global options
+ * before the subcommand (claude --verbose mcp serve).
+ */
+function isClaudeCodeServer(s: McpServer): boolean {
+  const wrapped = windowsWrapped(s);
+  if (wrapped) return isClaudeCodeServer({ ...s, command: wrapped.command, args: wrapped.args });
+  const { exe, args } = launchOf(s);
+  let rest: string[] | undefined;
+  if (exe === "claude") rest = args;
+  else {
+    const pe = packageExecution(s);
+    if (pe && /^@anthropic-ai\/claude-code(@|$)/.test(pe.spec))
+      rest = s.args.slice(pe.argIndex + 1);
+  }
+  if (!rest) return false;
+  const i = rest.findIndex((a) => !a.startsWith("-"));
+  return i >= 0 && rest[i] === "mcp" && rest[i + 1] === "serve";
+}
+
 export function shellServers(docs: ParsedDocument[]): RawFinding[] {
   return allServers(docs)
     .filter(
       (s) =>
         SHELL_SERVER_RE.test([s.command ?? "", ...s.args].join(" ")) ||
+        shellPackage(s) ||
+        isClaudeCodeServer(s) ||
         /^(shell|terminal|exec|commands?)$/i.test(s.name),
     )
     .map((s) => ({
@@ -52,8 +98,9 @@ export function shellServers(docs: ParsedDocument[]): RawFinding[] {
       severity: "HIGH" as const,
       confidence: "medium" as const,
       method: "heuristic" as const,
-      detail:
-        "Identified from the server package or name. Whether commands are restricted depends on the server's own configuration, which NIVORYN cannot verify statically.",
+      detail: isClaudeCodeServer(s)
+        ? "claude mcp serve exposes Claude Code's tools, including Bash, to the connecting client. Claude Code documents that the client, not Claude Code, is then responsible for confirming each tool call."
+        : "Identified from the server package or name. Whether commands are restricted depends on the server's own configuration, which NIVORYN cannot verify statically.",
       server: s.name,
       evidence: [serverEvidence(s)],
     }));
@@ -248,6 +295,67 @@ const DOCKER_FLAGS_WITH_VALUE = new Set([
   "--pull",
   "--restart",
   "--security-opt",
+  "--ipc",
+  "--pid",
+  "--userns",
+  "--uts",
+  "--cgroupns",
+  "--device",
+  "--gpus",
+  "--tmpfs",
+  "--ulimit",
+  "--log-driver",
+  "--log-opt",
+  "--group-add",
+  "--dns",
+  "--shm-size",
+  "--runtime",
+  "--cidfile",
+  "--memory-swap",
+  "--stop-signal",
+  "--stop-timeout",
+  "--health-cmd",
+  "--health-interval",
+  "--health-timeout",
+  "--health-retries",
+  "--health-start-period",
+  "--health-start-interval",
+  "--label-file",
+  "--annotation",
+  "-a",
+  "--attach",
+  "--detach-keys",
+  "--cgroup-parent",
+  "--device-cgroup-rule",
+  "-c",
+  "--cpu-shares",
+  "--cpu-period",
+  "--cpu-quota",
+  "--cpuset-cpus",
+  "--cpuset-mems",
+  "--blkio-weight",
+  "--memory-reservation",
+  "--pids-limit",
+  "--oom-score-adj",
+  "--storage-opt",
+  "--sysctl",
+  "--isolation",
+  "--volume-driver",
+  "--dns-search",
+  "--dns-option",
+  "--domainname",
+  "--network-alias",
+  "--mac-address",
+  "--ip",
+  "--ip6",
+  "--secret",
+  "--pod",
+  "--arch",
+  "--os",
+  "--authfile",
+  "--volumes-from",
+  "--link",
+  "--expose",
 ]);
 
 export interface PackageExecution {
@@ -273,12 +381,78 @@ function windowsWrapped(
   return { command: rest[0]!, args: rest.slice(1), split: false };
 }
 
+const CONTAINER_RUNTIMES = new Set(["docker", "podman", "nerdctl"]);
+
+// deno run options that take their value as the next argument (the permission flags use "=").
+const DENO_FLAGS_WITH_VALUE = new Set([
+  "-c",
+  "--config",
+  "--import-map",
+  "--cert",
+  "--location",
+  "--seed",
+  "--ext",
+]);
+
+/**
+ * npm:/jsr: specifier of deno: [@scope/]name[@version][/subpath]. Pinned by an exact version; the
+ * subpath after it (jsr:@std/http@1.0.0/file-server) only picks a file inside that version.
+ */
+function registrySpecPinned(spec: string): boolean {
+  const m = /^((?:@[^/@]+\/)?[^/@]+)(?:@([^/]*))?/.exec(spec);
+  return Boolean(m && m[2] !== undefined && npmSpecPinned(`${m[1]}@${m[2]}`) === true);
+}
+
+/** deno run npm:pkg / jsr:@scope/pkg / https://…: a package or remote module fetched at launch. */
+function denoPackage(args: readonly string[]): PackageExecution | undefined {
+  const pos = firstPositional(args.slice(1), DENO_FLAGS_WITH_VALUE);
+  if (!pos) return undefined;
+  const spec = pos.value;
+  let pinned: boolean | "local";
+  if (/^(npm|jsr):/i.test(spec)) pinned = registrySpecPinned(spec.slice(4));
+  else if (/^https?:\/\//i.test(spec))
+    // deno.land/x, esm.sh and jsr serve a versioned URL unchanged; any other URL can change.
+    pinned = /@v?\d+\.\d+\.\d+([-+/]|$)/.test(spec) || /[0-9a-f]{40}/i.test(spec);
+  else return undefined;
+  return { runner: "deno run", spec, pinned, argIndex: pos.index + 1 };
+}
+
+/** uv run --with PKG: installs PKG into a throwaway environment at every launch. */
+function uvRunWith(args: readonly string[]): PackageExecution | undefined {
+  let found: PackageExecution | undefined;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--" || !a.startsWith("-")) break; // the command uv runs; its own flags follow
+    const eq = /^--with=(.+)$/.exec(a);
+    const spec = eq ? eq[1]! : a === "--with" ? args[i + 1] : undefined;
+    if (spec !== undefined) {
+      const index = eq ? i : i + 1;
+      const pe: PackageExecution = {
+        runner: "uv run --with",
+        spec,
+        pinned: pythonSpecPinned(spec),
+        argIndex: index,
+      };
+      if (pe.pinned === false) return pe;
+      found ??= pe;
+    }
+    if (!eq && UV_FLAGS_WITH_VALUE.has(a)) i++;
+  }
+  return found;
+}
+
 export function packageExecution(s: McpServer): PackageExecution | undefined {
   // The usual Windows launch: cmd /c npx -y pkg. Look at the command inside the wrapper.
   const wrapped = windowsWrapped(s);
   if (wrapped) {
     const pe = packageExecution({ ...s, command: wrapped.command, args: wrapped.args });
     return pe && { ...pe, argIndex: wrapped.split ? 1 : pe.argIndex + 2 };
+  }
+  // env NODE_ENV=production npx …, sudo -E uvx …: judge the command the wrappers start.
+  const launch = launchOf(s);
+  if (launch.offset > 0) {
+    const pe = packageExecution({ ...s, command: s.args[launch.offset - 1], args: launch.args });
+    return pe && { ...pe, argIndex: pe.argIndex + launch.offset };
   }
   const exe = executableName(s.command);
   const args = s.args;
@@ -289,10 +463,18 @@ export function packageExecution(s: McpServer): PackageExecution | undefined {
     runner = `${exe} dlx`;
     rest = args.slice(1);
     offset = 1;
-  } else if (exe === "npm" && args[0] === "exec") {
-    runner = "npm exec";
+  } else if (
+    (exe === "npm" && (args[0] === "exec" || args[0] === "x")) ||
+    (exe === "bun" && args[0] === "x")
+  ) {
+    // npm x is npm's alias of npm exec; bun x is bunx.
+    runner = `${exe} ${args[0]}`;
     rest = args.slice(1);
     offset = 1;
+  } else if (exe === "deno" && args[0] === "run") {
+    return denoPackage(args);
+  } else if (exe === "uv" && args[0] === "run") {
+    return uvRunWith(args);
   } else if (exe === "uv" && args[0] === "tool" && args[1] === "run") {
     runner = "uv tool run";
     rest = args.slice(2);
@@ -301,16 +483,24 @@ export function packageExecution(s: McpServer): PackageExecution | undefined {
     runner = "pipx run";
     rest = args.slice(1);
     offset = 1;
-  } else if (exe === "docker" && args[0] === "run") {
-    runner = "docker run";
-    const pos = firstPositional(args.slice(1), DOCKER_FLAGS_WITH_VALUE);
+  } else if (CONTAINER_RUNTIMES.has(exe)) {
+    // docker run, docker container run; podman and nerdctl take the same arguments.
+    const skip = args[0] === "run" ? 1 : args[0] === "container" && args[1] === "run" ? 2 : 0;
+    if (!skip) return undefined;
+    runner = `${exe} ${args.slice(0, skip).join(" ")}`;
+    const pos = firstPositional(args.slice(skip), DOCKER_FLAGS_WITH_VALUE);
     if (!pos) return undefined;
     const image = pos.value;
     const pinned =
       image.includes("@sha256:") || (/:[^/]+$/.test(image) && !image.endsWith(":latest"));
-    return { runner, spec: image, pinned, argIndex: pos.index + 1 };
+    return { runner, spec: image, pinned, argIndex: pos.index + skip };
+  } else if (exe === "pnpx") {
+    // pnpx is pnpm's alias of pnpm dlx.
+    runner = "pnpx";
   }
-  if (["npx", "bunx", "pnpm dlx", "yarn dlx", "npm exec"].includes(runner)) {
+  if (
+    ["npx", "bunx", "bun x", "pnpm dlx", "pnpx", "yarn dlx", "npm exec", "npm x"].includes(runner)
+  ) {
     // npx: "all flags and options must be set prior to any positional arguments"; everything after
     // the package spec belongs to the launched server (its own -p, --host, passwords).
     for (let i = 0; i < rest.length; i++) {
@@ -389,20 +579,346 @@ export function unpinnedPackages(docs: ParsedDocument[]): RawFinding[] {
 // NIV-007 ----------------------------------------------------------------------
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh"]);
-const PIPE_TO_SHELL_RE =
-  /(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(sudo(\s+-\S+)*\s+)?(ba|z|da|k)?sh\b|\b(iex|Invoke-Expression)\b|\|\s*(sudo(\s+-\S+)*\s+)?(python3?|node|perl|ruby)\b|(\$\(|`)\s*(curl|wget)\b/i;
-/** curl … -o FILE && sh FILE: download, then run what was downloaded. */
-function downloadThenRun(cmd: string): boolean {
-  const m =
-    /\b(curl|wget)\b[^;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]+(["']?)([^\s"';&|]+)\2/i.exec(
-      cmd,
-    );
-  if (!m) return false;
-  const file = m[3]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    `(&&|;|\\|\\|)\\s*(sudo\\s+)?((ba|z|da|k)?sh|python3?|node|perl|ruby|source|\\.)\\s+["']?${file}\\b`,
-  ).test(cmd.slice(m.index + m[0].length));
+// The launch-string checks below run on text from the scanned file, so none of them may take more
+// than linear time: no pattern is applied at every position with an unbounded gap ("curl[^|]*\|").
+// The text is cut at the separators first and each piece is matched on its own.
+const FETCH_WORD_RE = /(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+const PIPED_SHELL_RE = /^\s*(sudo(\s+-\S+)*\s+)?(ba|z|da|k)?sh\b/i;
+const PIPED_INTERPRETER_RE = /^\s*(sudo(\s+-\S+)*\s+)?(python3?|node|perl|ruby)\b/i;
+const IEX_RE = /\b(iex|Invoke-Expression)\b/i;
+const SUBSTITUTED_FETCH_RE = /(\$\(|`)\s*(curl|wget)\b/i;
+
+/**
+ * curl … | sh, … | python, irm … | iex, $(curl …). The pipe stage after a fetch is a shell; any pipe
+ * into an interpreter counts, as before.
+ */
+export function pipesDownloadToInterpreter(cmd: string): boolean {
+  if (IEX_RE.test(cmd) || SUBSTITUTED_FETCH_RE.test(cmd)) return true;
+  const stages = cmd.split("|");
+  for (let i = 1; i < stages.length; i++) {
+    if (PIPED_INTERPRETER_RE.test(stages[i]!)) return true;
+    if (PIPED_SHELL_RE.test(stages[i]!) && FETCH_WORD_RE.test(stages[i - 1]!)) return true;
+  }
+  return false;
 }
+
+const CURL_WGET_RE = /\b(curl|wget)\b/i;
+// -o FILE, also at the end of a short-option cluster (-fsSLo FILE, wget -qO FILE), --output=FILE,
+// or a redirection of the output (curl URL > FILE). Not 2>FILE, which is the error output.
+const OUTPUT_FILE_RE =
+  /(?:\s-(?:[A-Za-z]*[oO]|-output|-output-document)[\s=]+|(?<![0-9&>])>>?\s*)(["']?)([^\s"';&|<>]+)\1/gi;
+
+/**
+ * curl … -o FILE && sh FILE: download, then run what was downloaded, through an interpreter or
+ * directly (curl -o /tmp/i.sh … && chmod +x /tmp/i.sh && /tmp/i.sh).
+ */
+export function downloadThenRun(cmd: string): boolean {
+  // The first curl/wget, in a piece without ; & |, that has an output file after it.
+  for (let start = 0; start <= cmd.length;) {
+    let end = start;
+    while (end < cmd.length && !";&|".includes(cmd[end]!)) end++;
+    const piece = cmd.slice(start, end);
+    const fetch = CURL_WGET_RE.exec(piece);
+    if (fetch) {
+      OUTPUT_FILE_RE.lastIndex = fetch.index + fetch[0].length;
+      const m = OUTPUT_FILE_RE.exec(piece);
+      if (m) {
+        const file = m[2]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(
+          `(&&|;|\\|\\|)\\s*(sudo\\s+)?(((ba|z|da|k)?sh|python3?|node|perl|ruby|source|\\.)\\s+)?["']?(\\./)?${file}(?=$|[\\s"';&|)])`,
+        ).test(cmd.slice(start + m.index + m[0].length));
+      }
+    }
+    start = end + 1;
+  }
+  return false;
+}
+
+// Wrappers that run the rest of their arguments as a command, and their options that take a value.
+const WRAPPER_VALUE_FLAGS: Record<string, string[]> = {
+  env: ["-u", "--unset", "-C", "--chdir"],
+  sudo: ["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"],
+  doas: ["-u", "-C"],
+  nohup: [],
+  exec: ["-a"],
+  command: [],
+  time: ["-f", "-o"],
+  nice: ["-n", "--adjustment"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  stdbuf: [],
+};
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/**
+ * Index of the command that actually runs in `env NODE_ENV=x sudo -E nohup npx …`: wrappers, their
+ * options and env assignments, also VAR=x in front of any command, are skipped. words.length when nothing is left after the wrappers.
+ */
+export function commandStart(words: readonly string[]): number {
+  let i = 0;
+  for (let depth = 0; depth < 8 && i < words.length; depth++) {
+    // VAR=x sh: assignments in front of a command only set its environment.
+    while (i < words.length && ENV_ASSIGNMENT_RE.test(words[i]!)) i++;
+    if (i >= words.length) break;
+    const w = executableName(words[i]);
+    const valueFlags = Object.prototype.hasOwnProperty.call(WRAPPER_VALUE_FLAGS, w)
+      ? WRAPPER_VALUE_FLAGS[w]!
+      : undefined;
+    if (!valueFlags) break;
+    let j = i + 1;
+    while (j < words.length) {
+      const a = words[j]!;
+      if (valueFlags.includes(a)) j += 2;
+      else if (a.startsWith("-") || (w === "env" && ENV_ASSIGNMENT_RE.test(a))) j++;
+      else break;
+    }
+    // timeout DURATION command
+    if (w === "timeout" && j < words.length) j++;
+    i = j;
+  }
+  return i;
+}
+
+const STDIN_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish"]);
+const isPython = (exe: string): boolean => /^(python[0-9.]*|py)$/.test(exe);
+const CODE_INTERPRETERS = new Set(["node", "bun", "deno", "perl", "ruby", "php"]);
+const FETCH_COMMANDS = new Set([
+  "curl",
+  "wget",
+  "iwr",
+  "irm",
+  "invoke-webrequest",
+  "invoke-restmethod",
+]);
+/** Words that only redirect: they do not name the command a process substitution is handed to. */
+const REDIRECTION_RE = /^[0-9]*(<|>|>>|<<<|<&|>&)[0-9-]*$/;
+
+/** Takes the next word ("-c CODE") or the rest of the word ("-uc"). */
+function inlineCodeFlag(exe: string, a: string): boolean {
+  if (isPython(exe)) return /^-[A-Za-z]*c$/.test(a);
+  if (exe === "node" || exe === "bun") return /^(-e|-p|-pe|-ep|--eval|--print)$/.test(a);
+  if (exe === "perl" || exe === "ruby") return /^-[A-Za-z]*[eE]$/.test(a);
+  if (exe === "php") return a === "-r";
+  if (exe === "deno") return a === "eval";
+  return false;
+}
+
+/** The process runs what arrives on its standard input as code (sh, bash -s, python -, iex). */
+function readsCodeFromStdin(exe: string, rest: readonly string[]): boolean {
+  if (exe === "iex" || exe === "invoke-expression") return true;
+  if (exe === "powershell" || exe === "pwsh") return rest.includes("-");
+  if (exe === "source" || exe === ".") return rest[0] === "/dev/stdin";
+  const shell = STDIN_SHELLS.has(exe);
+  if (!shell && !isPython(exe) && !["node", "perl", "ruby", "php"].includes(exe)) return false;
+  const valueFlags = shell
+    ? ["-o", "+o"]
+    : isPython(exe)
+      ? ["-W", "-X"]
+      : exe === "node"
+        ? ["-r", "--require", "--import", "-C", "--conditions"]
+        : [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === "-" || a === "/dev/stdin") return true;
+    if (a === "--") return shell ? rest.slice(0, i).includes("-s") : i + 1 >= rest.length;
+    if (!a.startsWith("-") && !(shell && a.startsWith("+"))) {
+      // A script file: stdin is data, unless a shell was told to read commands from it (-s).
+      return shell && rest.slice(0, i).includes("-s");
+    }
+    if (valueFlags.includes(a)) {
+      i++;
+      continue;
+    }
+    if (
+      shell
+        ? shellCommandFlag(exe, a)
+        : inlineCodeFlag(exe, a) || (isPython(exe) && /^-[A-Za-z]*m/.test(a))
+    )
+      return false;
+  }
+  return true;
+}
+
+// Inline code (python -c, node -e, perl -e …) that fetches something and evaluates code.
+const FETCH_API_RE =
+  /\b(?:urlopen|urlretrieve|urllib|requests\.get|httpx|fetch|https?\.get|axios|URI\.open|Net::HTTP|file_get_contents|DownloadString|curl|wget)\b|\brequire\(\s*["']https?["']\s*\)|LWP::|HTTP::Tiny|open-uri/;
+// eval(x) / exec(x), but not on a string literal: exec("npm start") is child_process running a fixed
+// command, exec("import x") fixed code. Node's vm module runs a string as code too.
+const EVAL_CALL_RE =
+  /(?:^|[^.\w$])(?:eval|exec)\s*\((?!\s*["'`])|(?:^|[^.\w$])eval\s+[\w$]|[(,]\s*eval\s*[),]|(?:^|[^.\w$])(?:new\s+)?Function\s*\(|\b(?:runIn(?:This|New)?Context|compileFunction)\s*\(|\.Script\s*\)?\s*\(/;
+/** Inline code that fetches something and evaluates code. */
+const fetchesAndEvaluates = (code: string): boolean =>
+  FETCH_API_RE.test(code) && EVAL_CALL_RE.test(code);
+/**
+ * The one argument that starts at `from` in a shell string: up to the matching quote when it is
+ * quoted (a backslash-escaped quote does not end it), else up to the next blank.
+ */
+function argumentAt(text: string, from: number): string {
+  let i = from;
+  while (i < text.length && (text[i] === " " || text[i] === "\t")) i++;
+  const q = text[i];
+  if (q === '"' || q === "'") {
+    let j = i + 1;
+    while (j < text.length && !(text[j] === q && text[j - 1] !== "\\")) j++;
+    return text.slice(i + 1, j);
+  }
+  let j = i;
+  while (j < text.length && !/\s/.test(text[j]!)) j++;
+  return text.slice(i, j);
+}
+/**
+ * python -c CODE, node -e CODE, deno eval CODE … as the launched command: CODE is one argument. The
+ * interpreter's options before it come along (perl -MLWP::Simple -e CODE loads the fetching module).
+ */
+export function inlineCodeOf(exe: string, args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (inlineCodeFlag(exe, a))
+      return args[i + 1] === undefined ? undefined : [...args.slice(0, i), args[i + 1]].join(" ");
+    if (!a.startsWith("-")) return undefined; // a script file: what follows is its own arguments
+  }
+  return undefined;
+}
+
+interface ShellContext {
+  /** What opened it: the whole text, $( … ), ` … `, <( … ) or a plain ( … ). */
+  kind: "top" | "$(" | "`" | "<(" | "(";
+  /** For <( … ): the command it is handed to runs it (bash <(…), source <(…)). */
+  runsOutput: boolean;
+  words: string[];
+  /**
+   * Executable name of the last word that is not an option or a redirection: the command, or its
+   * latest argument ("source" in "bash -c source <(…)").
+   */
+  owner: string;
+  /** Where the owner word starts in the text. */
+  ownerAt: number;
+  /** The next word starts the script of "bash -c". */
+  scriptNext: boolean;
+  pipedIn: boolean;
+  /** A stage of the current pipeline fetched something. */
+  pipelineFetches: boolean;
+  fetched: boolean;
+}
+
+/**
+ * True when a launch string sends what it downloads to an interpreter: curl … | tee … | /bin/bash,
+ * bash <(curl …), source <(wget …), python3 -c "exec(urlopen(…).read())". One pass over the text,
+ * words and shell operators only (no quoting rules), so the cost is linear in its length.
+ */
+export function fetchReachesInterpreter(text: string): boolean {
+  let hit = false;
+  let inlineCodes = 0;
+  const context = (kind: ShellContext["kind"], runsOutput: boolean): ShellContext => ({
+    kind,
+    runsOutput,
+    words: [],
+    owner: "",
+    ownerAt: 0,
+    scriptNext: false,
+    pipedIn: false,
+    pipelineFetches: false,
+    fetched: false,
+  });
+  const stack: ShellContext[] = [context("top", false)];
+  const top = (): ShellContext => stack[stack.length - 1]!;
+
+  const endCommand = (c: ShellContext, piped: boolean): void => {
+    const words = c.words;
+    c.words = [];
+    c.owner = "";
+    c.scriptNext = false;
+    if (words.length) {
+      const k = commandStart(words);
+      const exe = executableName(words[k]);
+      if (c.pipedIn && c.pipelineFetches && readsCodeFromStdin(exe, words.slice(k + 1))) hit = true;
+      if (FETCH_COMMANDS.has(exe)) {
+        c.pipelineFetches = true;
+        c.fetched = true;
+      }
+    }
+    c.pipedIn = piped;
+    if (!piped) c.pipelineFetches = false;
+  };
+  const addWord = (word: string, at: number): void => {
+    const c = top();
+    if (c.scriptNext && !word.startsWith("-")) endCommand(c, false);
+    c.words.push(word);
+    if (SHELLS.has(c.owner) && shellCommandFlag(c.owner, word)) {
+      c.scriptNext = true;
+      return;
+    }
+    // The inline code: the one argument after the flag (perl -MLWP::Simple -e '…' --port 1). The
+    // module of perl -M counts as part of the code. At most 8, so the cost stays linear.
+    if (inlineCodes < 8 && inlineCodeFlag(c.owner, word)) {
+      inlineCodes++;
+      const code = argumentAt(text, at);
+      const modules = text.slice(c.ownerAt, at - word.length);
+      if (fetchesAndEvaluates(`${modules} ${code}`)) hit = true;
+    }
+    if (!word.startsWith("-") && !REDIRECTION_RE.test(word)) {
+      c.owner = executableName(word);
+      c.ownerAt = at - word.length;
+    }
+  };
+  const close = (): void => {
+    const c = stack.pop()!;
+    endCommand(c, false);
+    if (c.kind === "<(" && c.runsOutput && c.fetched) hit = true;
+    top().words.push("/dev/fd/63");
+  };
+
+  let word = "";
+  const flush = (at: number): void => {
+    if (word) addWord(word, at);
+    word = "";
+  };
+  for (let i = 0; i < text.length && !hit; i++) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (ch === " " || ch === "\t" || ch === "\r") flush(i);
+    else if (ch === '"' || ch === "'") continue;
+    else if (ch === "\n" || ch === ";") {
+      flush(i);
+      endCommand(top(), false);
+    } else if (ch === "|" || (ch === "&" && text[i - 1] !== ">" && text[i - 1] !== "<")) {
+      flush(i);
+      const double = next === ch;
+      if (double) i++;
+      endCommand(top(), ch === "|" && !double);
+    } else if ((ch === "$" || ch === "<") && next === "(") {
+      flush(i);
+      const runsOutput = ch === "<" && runsScriptFile(top().owner);
+      stack.push(context(ch === "$" ? "$(" : "<(", runsOutput));
+      i++;
+    } else if (ch === "(") {
+      flush(i);
+      stack.push(context("(", false));
+    } else if (ch === ")") {
+      flush(i);
+      if (stack.length > 1 && top().kind !== "`") close();
+    } else if (ch === "`") {
+      flush(i);
+      if (top().kind === "`") close();
+      else stack.push(context("`", false));
+    } else word += ch;
+  }
+  flush(text.length);
+  while (stack.length > 1 && !hit) close();
+  if (!hit) endCommand(top(), false);
+  return hit;
+}
+
+/** Runs the file it is given as a script: bash FILE, source FILE, python3 FILE. */
+function runsScriptFile(exe: string): boolean {
+  return (
+    STDIN_SHELLS.has(exe) ||
+    exe === "source" ||
+    exe === "." ||
+    isPython(exe) ||
+    CODE_INTERPRETERS.has(exe)
+  );
+}
+
 /** The flag that makes a shell run its next argument as a command string, also combined (-lc, -ec). */
 function shellCommandFlag(exe: string, a: string): boolean {
   if (exe === "cmd") return /^\/[ck]$/i.test(a);
@@ -410,8 +926,16 @@ function shellCommandFlag(exe: string, a: string): boolean {
     return /^-(c|co|com|comm|comma|comman|command|e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*|encodedcommand)$/i.test(
       a,
     );
-  return /^-[a-z]*c[a-z]*$/i.test(a) && !a.startsWith("--");
+  // Same as /^-[a-z]*c[a-z]*$/i, without the backtracking on a long "-ccc…c1".
+  return /^-[a-z]+$/i.test(a) && /c/i.test(a);
 }
+/** --security-opt values that switch a protection off (Docker and Podman run reference). */
+const SECURITY_OPT_WEAKENING: [RegExp, string][] = [
+  [/^seccomp[=:]unconfined$/i, "seccomp disabled"],
+  [/^apparmor[=:]unconfined$/i, "AppArmor disabled"],
+  [/^label[=:]disable$/i, "SELinux labels disabled"],
+  [/^systempaths[=:]unconfined$/i, "/proc and /sys paths unmasked"],
+];
 /** Host side of a -v/--volume value or a --mount spec. */
 function bindSource(flag: string, value: string): string | undefined {
   if (flag === "--mount") {
@@ -429,12 +953,30 @@ function bindSource(flag: string, value: string): string | undefined {
   return win ? win[1] : value.split(":")[0];
 }
 
+/**
+ * The program a server really starts, past wrappers such as env, sudo and nohup. offset: how many
+ * entries of s.args the wrappers used, so args[i] here is s.args[i + offset].
+ */
+export function launchOf(s: McpServer): { exe: string; args: string[]; offset: number } {
+  const words = [s.command ?? "", ...s.args];
+  const k = commandStart(words);
+  if (k === 0 || k >= words.length)
+    return { exe: executableName(s.command), args: s.args, offset: 0 };
+  return { exe: executableName(words[k]), args: s.args.slice(k), offset: k };
+}
+
 export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const s of allServers(docs)) {
-    const exe = executableName(s.command);
+    const { exe, args } = launchOf(s);
     const full = [s.command ?? "", ...s.args].join(" ");
-    if (PIPE_TO_SHELL_RE.test(full) || downloadThenRun(full)) {
+    const inlineCode = inlineCodeOf(exe, args);
+    if (
+      pipesDownloadToInterpreter(full) ||
+      downloadThenRun(full) ||
+      (inlineCode !== undefined && fetchesAndEvaluates(inlineCode)) ||
+      fetchReachesInterpreter(full)
+    ) {
       out.push({
         title: `MCP server "${s.name}" downloads and executes a remote script`,
         severity: "CRITICAL",
@@ -448,7 +990,7 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
     }
     if (
       SHELLS.has(exe) &&
-      s.args.some((a) => shellCommandFlag(exe, a)) &&
+      args.some((a) => shellCommandFlag(exe, a)) &&
       // cmd /c around one command is how Windows starts npx/uvx; only chaining, pipes,
       // redirection or %VAR% expansion make it a shell string worth reviewing.
       !windowsWrapped(s)
@@ -462,10 +1004,14 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
           "Shell-wrapped launch strings are hard to review, expand variables and globs, and make it easy to chain additional commands.",
       });
     }
-    if (exe === "docker" || exe === "podman") {
+    if (CONTAINER_RUNTIMES.has(exe)) {
       const issues: string[] = [];
-      s.args.forEach((a, i) => {
-        const next = s.args[i + 1] ?? "";
+      // Options of "run" end at the image; what follows belongs to the server inside.
+      const skip = args[0] === "run" ? 1 : args[0] === "container" && args[1] === "run" ? 2 : 0;
+      const image = skip ? firstPositional(args.slice(skip), DOCKER_FLAGS_WITH_VALUE) : undefined;
+      const optionsEnd = skip ? (image ? image.index + skip : args.length) : 0;
+      args.forEach((a, i) => {
+        const next = args[i + 1] ?? "";
         if (a === "--privileged") issues.push("--privileged");
         if (
           /^--(network|net)=host$/.test(a) ||
@@ -476,14 +1022,32 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
           issues.push("host PID namespace");
         if (/^--cap-add/.test(a))
           issues.push(`capability ${a.includes("=") ? a.split("=")[1] : next}`);
+        const runOption = i >= skip && i < optionsEnd;
+        // -v/:/host: a short option takes its value glued to it.
+        const glued = runOption && /^-v[^=]/.test(a) ? a.slice(2) : undefined;
         const eq = /^(-v|--volume|--mount)=(.+)$/.exec(a);
         const flag = eq ? (eq[1] === "-v" ? "--volume" : eq[1]!) : a === "-v" ? "--volume" : a;
-        const mount = eq ? eq[2] : ["--volume", "--mount"].includes(flag) ? next : undefined;
-        const hostPath = mount ? bindSource(flag, mount) : undefined;
+        const mount =
+          glued ?? (eq ? eq[2] : ["--volume", "--mount"].includes(flag) ? next : undefined);
+        const hostPath = mount ? bindSource(glued ? "--volume" : flag, mount) : undefined;
         if (hostPath) {
           if (hostPath.includes("docker.sock"))
             issues.push("Docker socket mounted (container can control the host)");
           else if (isBroadPath(hostPath)) issues.push(`broad host mount "${hostPath}"`);
+          else if (runOption && /(podman|containerd|crio)\.sock$/.test(hostPath))
+            issues.push("container runtime socket mounted (container can control the host)");
+          else if (runOption && /^\/(var\/)?run\/?$/.test(hostPath))
+            issues.push(`host ${hostPath.replace(/\/$/, "")} mounted (contains the Docker socket)`);
+        }
+        if (runOption) {
+          const opt = /^--(security-opt|userns|ipc)(?:=(.*))?$/.exec(a);
+          const value = opt ? (opt[2] ?? next) : "";
+          if (opt?.[1] === "security-opt") {
+            const weak = SECURITY_OPT_WEAKENING.find(([re]) => re.test(value));
+            if (weak) issues.push(`${weak[1]} (--security-opt ${value})`);
+          } else if (opt && value === "host") {
+            issues.push(opt[1] === "userns" ? "host user namespace" : "host IPC namespace");
+          }
         }
       });
       if (issues.length) {
@@ -516,7 +1080,7 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
         confidence: "high",
         method: "manual_review",
         server: s.name,
-        evidence: [serverEvidence(s, ["url"], `${s.name}: url could not be parsed`)],
+        evidence: [serverEvidence(s, [s.urlKey], `${s.name}: url could not be parsed`)],
       });
       continue;
     }
@@ -528,7 +1092,7 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
         evidence: [
           serverEvidence(
             s,
-            ["url"],
+            [s.urlKey],
             `${s.name}: url "${redactUrl(`${parsed.protocol}//${parsed.host}${parsed.pathname}`)}"`,
           ),
         ],
@@ -545,7 +1109,7 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
         evidence: [
           serverEvidence(
             s,
-            ["url"],
+            [s.urlKey],
             `${s.name}: url "${redactUrl(`${parsed.protocol}//${parsed.host}${parsed.pathname}`)}"`,
           ),
         ],
@@ -556,6 +1120,11 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
 }
 
 // Product-specific approval keys ----------------------------------------------
+
+const isCodex = (s: McpServer): boolean => s.doc.source.kind === "codex-config";
+
+const CODEX_APPROVAL_FIX =
+  'Remove the "approve" setting or set it to "prompt", so a human confirms calls that change state. Approve read-only tools one by one under [mcp_servers.<name>.tools.<tool>].';
 
 /** NIV-002 (MCP part): servers whose tools skip confirmation entirely. */
 export function serverApprovalBypass(docs: ParsedDocument[]): RawFinding[] {
@@ -569,7 +1138,27 @@ export function serverApprovalBypass(docs: ParsedDocument[]): RawFinding[] {
         server: s.name,
         detail:
           '"trust": true (Gemini CLI) bypasses the confirmation prompt for every tool this server exposes.',
+        remediation:
+          'Remove "trust": true from the server so Gemini CLI asks before each tool call, and use includeTools to limit the server to the tools the work needs.',
         evidence: [serverEvidence(s, ["trust"], `${s.name}: "trust": true`)],
+      });
+    }
+    if (isCodex(s) && s.raw.default_tools_approval_mode === "approve") {
+      out.push({
+        title: `Every tool of MCP server "${s.name}" runs without approval (default_tools_approval_mode)`,
+        severity: "HIGH",
+        confidence: "high",
+        server: s.name,
+        detail:
+          'In Codex, default_tools_approval_mode = "approve" approves every tool call to this server, including tools a later version of the server adds.',
+        remediation: CODEX_APPROVAL_FIX,
+        evidence: [
+          serverEvidence(
+            s,
+            ["default_tools_approval_mode"],
+            `${s.name}: default_tools_approval_mode = "approve"`,
+          ),
+        ],
       });
     }
     for (const key of ["autoApprove", "alwaysAllow"]) {
@@ -580,6 +1169,7 @@ export function serverApprovalBypass(docs: ParsedDocument[]): RawFinding[] {
           severity: "HIGH",
           confidence: "high",
           server: s.name,
+          remediation: `Remove "*" from ${key} and list only the read-only tools you accept without a prompt. Tools that write, send, delete or run code should keep their confirmation.`,
           evidence: [
             serverEvidence(s, [key], `${s.name}: "${key}": ${JSON.stringify(list).slice(0, 120)}`),
           ],
@@ -590,18 +1180,102 @@ export function serverApprovalBypass(docs: ParsedDocument[]): RawFinding[] {
   return out;
 }
 
-const SENSITIVE_TOOL_RE =
-  /(delete|remove|drop|destroy|purge|merge|push|publish|deploy|send|post|transfer|pay|refund|charge|execute|exec|run_command|shell|write|create|update|move|kill)/i;
+/**
+ * A tool whose name says it changes state, sends, deletes, pays or runs code. Judged by the shared
+ * classifier, so a name means the same here as in the permission and n8n rules; names that only read
+ * (get_issue, list_tables) or say nothing (browser_snapshot) are not reported.
+ */
+function sensitiveToolName(tool: string): boolean {
+  const words = toolWords(tool);
+  // A simulation (deploy_dry_run, apply_migration_preview) changes nothing.
+  if (words.some((w) => w === "dry" || w === "dryrun" || w === "preview")) return false;
+  // A read verb first (get_message, get_invoice, validate_script, get_workflow_run): the words after
+  // it name what is read, even when they are also verbs elsewhere. Only a word that deletes, or a
+  // second verb after "and" / "or" / "then" (fetch_and_run, get_or_create_issue), makes it act.
+  if (words.length > 1 && READ_FIRST(words[0]!)) {
+    return words.some(
+      (w, i) =>
+        i > 0 &&
+        (mcpToolEffect(w) === "destructive" ||
+          (CONJUNCTIONS.has(words[i - 1]!) && Boolean(mcpToolEffect(w)))),
+    );
+  }
+  // generate_* returns text or a picture; closing a browser page or tab ends nothing but the page.
+  const browser = words.some((w) => BROWSER_OBJECT.has(w));
+  const counted = words.filter((w) => w !== "generate" && !(w === "close" && browser));
+  const effect = counted.length ? mcpToolEffect(counted.join("_")) : null;
+  if (effect !== undefined) return effect !== null;
+  // The name has no verb the classifier knows. Two more readings, both from the words alone: a
+  // noun that means running code (code_execution, python_interpreter), and a verb with an "un"
+  // or "re" prefix (unpublishMock, ast_grep_rewrite, redeploy_app).
+  return toolWords(tool).some(
+    (w) =>
+      RUNS_CODE_NOUN.has(w) || (/^(un|re)[a-z]{3,}$/.test(w) && Boolean(mcpToolEffect(w.slice(2)))),
+  );
+}
+const RUNS_CODE_NOUN = new Set(["execution", "interpreter", "repl"]);
+const CONJUNCTIONS = new Set(["and", "or", "then"]);
+const BROWSER_OBJECT = new Set(["browser", "page", "tab", "window", "dialog", "popup"]);
+/**
+ * Words the classifier reads as read-only that are verbs at the start of a name. Left out: nouns
+ * (log_event, status_update, info, history, docs, schema, stats) and resolve (resolve_issue writes).
+ */
+const NOT_A_READ_VERB_FIRST = new Set([
+  "log",
+  "logs",
+  "status",
+  "info",
+  "history",
+  "docs",
+  "schema",
+  "stats",
+  "resolve",
+]);
+const READ_FIRST = (w: string): boolean =>
+  mcpToolEffect(w) === null && !NOT_A_READ_VERB_FIRST.has(w);
+/** snake_case, kebab-case and camelCase words, lower case (as mcpToolEffect splits them). */
+function toolWords(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
 
-/** NIV-009 (MCP part): sensitive tools listed in autoApprove / alwaysAllow (Cline, Roo, Windsurf). */
+/**
+ * NIV-009 (MCP part): sensitive tools listed in autoApprove / alwaysAllow (Cline, Roo, Windsurf), or
+ * given approval_mode = "approve" in Codex.
+ */
 export function serverAutoApprovedSensitiveTools(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const s of allServers(docs)) {
+    if (isCodex(s) && isRecord(s.raw.tools) && s.raw.default_tools_approval_mode !== "approve") {
+      for (const [tool, config] of Object.entries(s.raw.tools)) {
+        if (!isRecord(config) || config.approval_mode !== "approve") continue;
+        if (!sensitiveToolName(tool)) continue;
+        out.push({
+          title: `MCP tool "${s.name}.${tool}" runs without confirmation (approval_mode)`,
+          confidence: "medium",
+          method: "heuristic",
+          server: s.name,
+          detail:
+            "The tool name suggests it changes state or executes code. NIVORYN infers this from the name only.",
+          remediation: CODEX_APPROVAL_FIX,
+          evidence: [
+            serverEvidence(
+              s,
+              ["tools", tool, "approval_mode"],
+              `${s.name}: tools.${tool}.approval_mode = "approve"`,
+            ),
+          ],
+        });
+      }
+    }
     for (const key of ["autoApprove", "alwaysAllow"]) {
       const list = s.raw[key];
       if (!Array.isArray(list)) continue;
       list.forEach((tool, i) => {
-        if (typeof tool !== "string" || tool === "*" || !SENSITIVE_TOOL_RE.test(tool)) return;
+        if (typeof tool !== "string" || tool === "*" || !sensitiveToolName(tool)) return;
         out.push({
           title: `MCP tool "${s.name}.${tool}" runs without confirmation (${key})`,
           confidence: "medium",

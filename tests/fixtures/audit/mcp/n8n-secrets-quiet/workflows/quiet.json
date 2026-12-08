@@ -1,0 +1,307 @@
+{
+  "name": "Quiet",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "q",
+        "options": {}
+      }
+    },
+    {
+      "name": "Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const apiKey = $env.API_KEY;\nconst password = 'changeme';\nconst token = 'Bearer ';\nif (token === 'refresh_token_grant_type') { return []; }\nconst sessionKey = 'chat-9f2c7b1e4a6d8f03';\nconst tokenUrl = 'https://auth.example.test/oauth/token';\nconst secretName = 'prod-db-9f2c7b1e4a6d';\nconst apiKeyHeader = 'x-api-key';\nconst tokenType = 'Bearer';\nconst secret = process.env.SECRET || 'YOUR_SECRET_HERE';\nconst passwordField = 'password_confirmation';\nconst cfg = { token: $json.token, apiKey: '<your-api-key>' };\nreturn [{ json: { token, apiKey } }];"
+      }
+    },
+    {
+      "name": "Py",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "language": "python",
+        "pythonCode": "API_KEY = _env['API_KEY']\npassword = 'changeme'\nreturn items"
+      }
+    },
+    {
+      "name": "Header expr",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.acme.example/v1",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.token }}"
+            },
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $json.apiKey || 'YOUR_API_KEY_HERE' }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Form",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://auth.acme.example/oauth/token",
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "raw",
+        "body": "=grant_type=client_credentials&client_id={{ $json.id }}&client_secret={{ $json.secret }}",
+        "options": {}
+      }
+    },
+    {
+      "name": "Form2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://auth.acme.example/oauth/token",
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "raw",
+        "body": "grant_type=password&username=agent&password=<password>&scope=read",
+        "options": {}
+      }
+    },
+    {
+      "name": "Telegram expr",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "=https://api.telegram.org/bot{{ $json.token }}/sendMessage",
+        "options": {}
+      }
+    },
+    {
+      "name": "Telegram doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.telegram.org/bot123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/sendMessage",
+        "options": {}
+      }
+    },
+    {
+      "name": "Telegram angle",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.telegram.org/bot<token>/getUpdates",
+        "options": {}
+      }
+    },
+    {
+      "name": "Discord expr",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "=https://discord.com/api/webhooks/{{ $json.id }}/{{ $json.token }}",
+        "options": {}
+      }
+    },
+    {
+      "name": "Discord doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://discord.com/api/webhooks/123456789012345678/YOUR_WEBHOOK_TOKEN",
+        "options": {}
+      }
+    },
+    {
+      "name": "Slack doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX_XXX",
+        "options": {}
+      }
+    },
+    {
+      "name": "Set",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "cfg",
+              "value": "={{ { apiKey: $json.key, tokenUrl: 'https://auth.acme.example/token' } }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Py",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Header expr",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Form",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Form2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram expr",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram doc",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram angle",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discord expr",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discord doc",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack doc",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Set",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "n8n.acme.test",
+            "user-agent": "curl/8.4.0",
+            "x-request-id": "req_9f2c7b1e4a6d8f03b5c7",
+            "authorization": "Bearer <token>",
+            "content-type": "application/json"
+          },
+          "body": {
+            "token": "tok_9f2c7b1e4a6d8f03b5c7e9a1",
+            "password": "Winter2024!x",
+            "api_key": "ak_9f2c7b1e4a6d8f03b5c7e9",
+            "session_id": "9f2c7b1e4a6d8f03b5c7e9a1d3f5b7c9",
+            "message": "Reset my password please"
+          },
+          "query": {
+            "token": "9f2c7b1e4a6d8f03b5c7e9a1"
+          }
+        }
+      }
+    ]
+  },
+  "staticData": {
+    "node:Poll": {
+      "lastTimeChecked": "2026-12-01T10:00:00.000Z",
+      "lastItemId": "9f2c7b1e4a6d8f03b5c7",
+      "accessToken": "YOUR_ACCESS_TOKEN",
+      "tokenExpiry": "2026-12-01T11:00:00.000Z"
+    }
+  }
+}

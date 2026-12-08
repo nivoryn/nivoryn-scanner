@@ -1,0 +1,7 @@
+{
+  "editor.formatOnSave": true,
+  "chat.tools.terminal.autoApprove": {
+    "/.*/": true,
+    "git status": true
+  }
+}

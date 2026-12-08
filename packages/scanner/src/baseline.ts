@@ -188,11 +188,17 @@ function rewordedKey(f: Finding): string | undefined {
   return JSON.stringify([location, primaryEvidence(f)?.snippet ?? ""]);
 }
 
+/** Every evidence snippet of a finding, in order: the configured values it is about (redacted). */
+function evidenceValues(f: Finding): string[] {
+  return f.evidence.map((e) => e.snippet);
+}
+
 /**
  * Mark each finding of `current` as new, unchanged or updated compared with `baseline`, and add a
  * `baseline` summary. Pure: returns a new result and does not modify either input.
  *
- * 1. unchanged: same fingerprint (rule, file, JSON pointer, title) as a baseline finding.
+ * 1. unchanged: same fingerprint (rule, file, JSON pointer, title) as a baseline finding, and when
+ *    both scans were made by the same nivoryn version, the same evidence (the configured value).
  * 2. unchanged: among findings still unmatched, same rule, file and title at another pointer (it
  *    moved because an entry before it was added or removed).
  * 3. updated: only when the baseline was made by another nivoryn version, among findings still
@@ -216,8 +222,19 @@ export function applyBaseline(
   const pair = (key: (f: Finding) => string | undefined, state: BaselineState) =>
     pairByKey(current.findings, currentLeft, baseline.findings, baselineLeft, key, state, states);
 
-  pair(findingFingerprint, "unchanged");
-  pair(movedKey, "unchanged");
+  // Within one scanner version the evidence is deterministic: it holds the configured value (a
+  // command, URL or rule), so an accepted finding whose value was swapped at the same place
+  // (install.sh -> backdoor.sh) is new, not unchanged. Across versions the evidence wording may
+  // change, so only rule, place and title are compared then.
+  const sameVersion = baseline.tool.version === current.tool.version;
+  const withValue =
+    (key: (f: Finding) => string | undefined) =>
+    (f: Finding): string | undefined => {
+      const k = key(f);
+      return k === undefined || !sameVersion ? k : JSON.stringify([k, evidenceValues(f)]);
+    };
+  pair(withValue(findingFingerprint), "unchanged");
+  pair(withValue(movedKey), "unchanged");
   if (baseline.tool.version !== current.tool.version) pair(rewordedKey, "updated");
   for (const i of currentLeft) states.set(i, "new");
 

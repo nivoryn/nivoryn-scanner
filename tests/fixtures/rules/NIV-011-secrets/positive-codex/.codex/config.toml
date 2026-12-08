@@ -1,0 +1,17 @@
+[mcp_servers.crm]
+url = "https://crm.example.com/mcp"
+
+[mcp_servers.crm.http_headers]
+Authorization = "Bearer nvx_synthetic_8f3k2j5h7g9d1s4a6q8w0e2r"
+
+[mcp_servers.sheets]
+url = "https://sheets.example.com/mcp"
+
+[mcp_servers.sheets.oauth]
+client_id = "example-client"
+client_secret = "synthk_9a8s7d6f5g4h3j2k1l0p9o8i7u6y"
+
+[model_providers.gateway]
+name = "Example gateway"
+base_url = "https://llm.example.com/v1"
+experimental_bearer_token = "synthk_1q2w3e4r5t6y7u8i9o0pzxcvbnm"

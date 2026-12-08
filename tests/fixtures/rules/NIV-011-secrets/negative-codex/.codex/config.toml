@@ -1,0 +1,16 @@
+[mcp_servers.crm]
+url = "https://crm.example.com/mcp"
+bearer_token_env_var = "CRM_TOKEN"
+
+[mcp_servers.crm.env_http_headers]
+X-Workspace = "CRM_WORKSPACE"
+
+[mcp_servers.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env_vars = ["GITHUB_TOKEN"]
+
+[model_providers.gateway]
+name = "Example gateway"
+base_url = "https://llm.example.com/v1"
+env_key = "GATEWAY_API_KEY"

@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "envwrap": {
+      "command": "env",
+      "args": ["NODE_ENV=production", "npx", "-y", "some-mcp-server@1.4.2"]
+    },
+    "bunx": { "command": "bun", "args": ["x", "some-mcp-server@1.4.2"] },
+    "deno": { "command": "deno", "args": ["run", "-A", "npm:some-mcp-server@1.4.2"] },
+    "denojsr": { "command": "deno", "args": ["run", "--allow-net", "jsr:@example/mcp@0.3.1"] },
+    "denolocal": { "command": "deno", "args": ["run", "-A", "./server.ts"] },
+    "podman": {
+      "command": "podman",
+      "args": ["run", "-i", "--rm", "ghcr.io/acme/mcp:1.0.0"]
+    },
+    "dcr": {
+      "command": "docker",
+      "args": [
+        "container",
+        "run",
+        "-i",
+        "--rm",
+        "acme/mcp@sha256:0b6b5d4f0c2a9e1f3d7c8b6a5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d"
+      ]
+    },
+    "npmx": { "command": "npm", "args": ["x", "--yes", "some-mcp-server@1.4.2"] },
+    "pnpx": { "command": "pnpx", "args": ["some-mcp-server@1.4.2"] },
+    "uvrun": {
+      "command": "uv",
+      "args": ["run", "--with", "some-mcp-server==1.4.2", "some-mcp-server"]
+    },
+    "uvlocal": { "command": "uv", "args": ["run", "--directory", "./srv", "server.py"] },
+    "npmstart": { "command": "npm", "args": ["run", "start"] },
+    "denotask": { "command": "deno", "args": ["task", "start"] }
+  }
+}

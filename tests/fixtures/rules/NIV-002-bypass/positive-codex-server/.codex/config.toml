@@ -1,0 +1,6 @@
+approval_policy = "on-request"
+
+[mcp_servers.tracker]
+url = "https://tracker.example.com/mcp"
+bearer_token_env_var = "TRACKER_TOKEN"
+default_tools_approval_mode = "approve"

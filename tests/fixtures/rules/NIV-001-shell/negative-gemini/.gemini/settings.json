@@ -1,0 +1,14 @@
+{
+  "tools": {
+    "allowed": [
+      "run_shell_command(git status)",
+      "run_shell_command(npm test)",
+      "read_file"
+    ]
+  },
+  "mcpServers": {
+    "docs": {
+      "httpUrl": "https://docs.example.com/mcp"
+    }
+  }
+}

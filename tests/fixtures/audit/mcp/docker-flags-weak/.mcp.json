@@ -1,0 +1,48 @@
+{
+  "mcpServers": {
+    "ctl": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--volume=/:/host",
+        "acme/mcp:1.0.0"
+      ]
+    },
+    "run": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-v",
+        "/var/run:/var/run",
+        "acme/mcp:1.0.0"
+      ]
+    },
+    "sec": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--security-opt",
+        "seccomp=unconfined",
+        "--userns=host",
+        "--ipc=host",
+        "acme/mcp:1.0.0"
+      ]
+    },
+    "glued": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-v/:/host",
+        "acme/mcp:1.0.0"
+      ]
+    }
+  }
+}

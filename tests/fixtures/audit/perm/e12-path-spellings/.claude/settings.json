@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//**/*)",
+      "Read(~/**/*)",
+      "Edit(/**/*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ],
+    "additionalDirectories": [
+      "../../",
+      "/home/alice/.."
+    ]
+  }
+}

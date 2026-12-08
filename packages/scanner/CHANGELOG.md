@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.0 (8 December 2026)
+
+Hardening release after a security audit of the scanner itself (9 lenses, each finding reproduced by
+a probe and re-checked after the fix), plus new checks for agent instruction files, commands,
+skills and n8n sub-workflows.
+
+### New checks
+
+- Fix: a credential used as the default in `${VAR:-default}` (for example a GitHub token as the fallback for `GITHUB_PERSONAL_ACCESS_TOKEN`) was treated as a variable reference and skipped, by NIV-011 and by report redaction. Token formats in a default are now reported and redacted. A password in a default URL that points at localhost or a compose service name stays a local dev default. Reported in a comment on DEV. No change on the 29,088-file corpus.
+- New rule NIV-021, "Instruction file tells the agent to bypass safety": an AGENTS.md, CLAUDE.md, rules file, command or skill that tells the agent to turn off approval prompts (`--dangerously-skip-permissions`, `bypassPermissions`, "never ask before running commands"), to send credentials to an outside address, or to pipe a download into a shell. Telling the agent to hide it from the user makes any of them HIGH. Narrow on purpose: warnings, documentation, examples, changelogs and setup steps are not reported. On 221 public instruction files it reported one finding, which was correct.
+
+- n8n sub-workflows: when a workflow calls another workflow in the same scan (Execute Workflow, or a workflow used as an AI agent tool), what the sub-workflow does now counts for the caller. An agent tool whose sub-workflow runs Execute Command is CRITICAL (NIV-015), and NIV-017 names the sub-workflow and the node that sends, writes or runs code, with evidence in both files. Only the branch picked by the caller's fixed inputs counts. Calls that cannot be resolved behave as before.
+
+- Claude Code `@path` imports are followed: files that `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `AGENTS.md` and `.claude/rules/` import are checked too (inside the project only; at most 5 hops and 50 files; `@~/` only with `--include-user-config`). An import that leaves the project is reported as not read and is never opened; one that names no existing file is ignored, as Claude Code ignores it.
+- The `allowed-tools` of commands (`.claude/commands/`, now four levels deep) and skills (`.claude/skills/*/SKILL.md`) are checked like `permissions.allow`: `Bash(*)` in a command is the same NIV-001 finding as in settings.json, with the command file as evidence.
+
+- Every rule now has CWE and OWASP labels (OWASP Top 10 for LLM Applications 2026, and ASI01 to ASI07 of the OWASP Top 10 for Agentic Applications 2026). They appear in JSON findings (`standards`), as SARIF rule tags that GitHub code scanning shows as CWE labels, in the HTML report and in `nivoryn rules --json`. See docs/product/standards.md.
+- New command `nivoryn explain NIV-010` (also `niv-10` or `10`): what the rule finds, why it matters, how to fix it, which files it checks and its labels. `--json` prints the rule's metadata.
+
+### Hardening
+
+- **Zero runtime dependencies.** The package ships one bundled CLI and library; third-party licences
+  are listed in `THIRD_PARTY_LICENSES.md`. The GitHub Action installs the scanner into the runner's
+  temp folder with scripts disabled and checks npm signatures, so files in the scanned repository
+  (a `.npmrc`, a committed `node_modules`) cannot replace the scanner.
+- **Secrets stay out of every report.** Masking now covers passwords containing `@` or `/`, a token
+  used as the URL user name, PGP private key blocks, npm, Hugging Face, SendGrid, Shopify,
+  DigitalOcean and Supabase tokens, key-like URL path segments and query values (`?code=`, `?sig=`),
+  `--token VALUE`, `sshpass -p`, `docker login -p`, JSON bodies and quoted multi-word values. Masking
+  runs before a long snippet is cut, so a secret across the cut is not half printed.
+- **Report hardening.** The HTML report carries a strict Content-Security-Policy; the PDF renderer
+  runs with JavaScript off and every network request blocked. Terminal output neutralises bidi and
+  invisible characters, SARIF output escapes markup, and finding text cannot issue GitHub workflow
+  commands.
+- **Robust on hostile input.** No crash, hang or quadratic slowdown on null-prototype JSON, deep
+  nesting, BOM/UTF-16 files, symlinks out of the scanned folder, huge n8n graphs or regex-hostile
+  strings. 29,088 public configs and workflows scan with 0 errors and 0 timeouts.
+- **Claude Code permissions read the way Claude Code matches them.** A `*` glued to a word or in
+  the middle of a rule, PowerShell rules and cmdlets, `cmd /c`, Windows path spellings (`//c/**`),
+  runners such as `docker exec`, `uv run`, `bun run`, `npx tsx`, and other ways a project switches
+  approval off (a hook that approves every call, a subagent `permissionMode`, a model endpoint on
+  another host, commands Claude Code runs by itself). A bare package manager or build tool
+  (`npm:*`, `make:*`, `sed:*`) is MEDIUM; interpreters and explicit runners stay HIGH.
+- **MCP:** more download-then-run and inline-code launches, container options that weaken
+  isolation, more runner spellings for unpinned packages, shell servers (`claude mcp serve`,
+  `wcgw`, terminal controllers), read-only tool names kept quiet in auto-approve lists, credentials
+  in URLs, connection strings and short passwords.
+- **n8n:** disabled, timed-out and bypassed approvals (NIV-018); more Code-node spellings, AI
+  Transform code, GraphQL and RPC tools (NIV-017); NIV-019 follows Edit Fields, `$items` and SQL
+  escapes, and reports each sender once instead of once per AI node; NIV-011 reads pinned and static
+  data, code literals and form bodies.
+- **Accuracy check:** all 28 frozen regression cases pass (59 of 59 assertions, 0 missed, 0 false
+  alarms; 0.2.0 passed 20 of 28).
+
 ## 0.2.0 (7 December 2026)
 
 - **NIV-011 reads `=`-prefixed literals and keys after URL expressions (n8n).** A value like

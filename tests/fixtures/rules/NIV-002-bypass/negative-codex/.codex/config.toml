@@ -1,0 +1,14 @@
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = false
+writable_roots = ["/srv/projects/acme/build"]
+
+[mcp_servers.tracker]
+url = "https://tracker.example.com/mcp"
+bearer_token_env_var = "TRACKER_TOKEN"
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.tracker.tools.search_issues]
+approval_mode = "approve"

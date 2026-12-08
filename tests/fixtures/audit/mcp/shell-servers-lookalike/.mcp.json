@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "docs": { "command": "uvx", "args": ["wcgw-docs-search==1.0.0"] },
+    "theme": { "command": "npx", "args": ["-y", "terminal-controller-theme@1.0.0"] },
+    "cli": { "command": "claude", "args": ["--version"] },
+    "remote": { "command": "npx", "args": ["-y", "mcp-remote@0.1.0", "https://mcp.example.test/claude/mcp/serve"] }
+  }
+}

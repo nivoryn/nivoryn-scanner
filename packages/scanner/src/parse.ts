@@ -2,6 +2,7 @@ import { parseTree, getNodeValue, printParseErrorCode, type ParseError } from "j
 import { jsonNestingDepth, MAX_JSON_DEPTH, type ConfigSource } from "@nivoryn/shared";
 import type { ParsedDocument } from "@nivoryn/rules";
 import { lineAt } from "@nivoryn/rules";
+import { parseToml } from "./toml";
 
 export type ParseOutcome = { ok: true; doc: ParsedDocument } | { ok: false; detail: string };
 
@@ -35,6 +36,18 @@ export function parseJsonDocument(
     };
   }
   return { ok: true, doc: { source, data, tree, text } };
+}
+
+/** Parse TOML (Codex CLI config.toml). The reader is built in and never evaluates anything. */
+export function parseTomlDocument(source: ConfigSource, text: string): ParseOutcome {
+  const outcome = parseToml(text);
+  if (!outcome.ok) {
+    return {
+      ok: false,
+      detail: `Invalid TOML at line ${outcome.line} (${outcome.message}). The file was not evaluated.`,
+    };
+  }
+  return { ok: true, doc: { source, data: outcome.data, text, lines: outcome.lines } };
 }
 
 /** Parse a Markdown subagent definition with YAML-style frontmatter (simple key: value subset). */

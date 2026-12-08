@@ -1,0 +1,109 @@
+{
+ "id": "wfAgentCaller01",
+ "name": "Ops agent",
+ "nodes": [
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-2ced57f1",
+   "name": "Chat",
+   "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-a954a058",
+   "name": "Ops assistant",
+   "type": "@n8n/n8n-nodes-langchain.agent",
+   "typeVersion": 1.7,
+   "position": [
+    220,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-68c2cc7f",
+   "name": "Model",
+   "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+   "typeVersion": 1,
+   "position": [
+    440,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "description": "Runs a maintenance task on the build server",
+    "workflowId": {
+     "__rl": true,
+     "value": "SubOpsRun0000001",
+     "mode": "list",
+     "cachedResultName": "Server maintenance"
+    },
+    "workflowInputs": {
+     "mappingMode": "defineBelow",
+     "value": {
+      "task": "={{ $fromAI('task') }}"
+     }
+    }
+   },
+   "id": "id-a2c60a01",
+   "name": "Run maintenance task",
+   "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+   "typeVersion": 2.2,
+   "position": [
+    660,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Chat": {
+   "main": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Model": {
+   "ai_languageModel": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "ai_languageModel",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Run maintenance task": {
+   "ai_tool": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "ai_tool",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

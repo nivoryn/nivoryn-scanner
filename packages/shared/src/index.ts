@@ -10,3 +10,4 @@ export const BRAND = {
   tagline: "Every AI action must earn permission.",
   principle: "An AI may be arbitrarily intelligent, but it must never be arbitrarily authorized.",
 } as const;
+export * from "./text";

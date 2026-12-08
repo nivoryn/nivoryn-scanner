@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "corp": {
+      "httpUrl": "http://mcp.acme-corp.example/mcp"
+    }
+  }
+}

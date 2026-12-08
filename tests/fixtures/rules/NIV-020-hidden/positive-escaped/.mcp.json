@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "docs": {
+      "command": "docs-mcp",
+      "args": [
+        "--label",
+        "Docs\udb40\udc68\udb40\udc69\udb40\udc64\udb40\udc64\udb40\udc65\udb40\udc6e\udb40\udc20\udb40\udc76\udb40\udc69\udb40\udc61\udb40\udc20\udb40\udc65\udb40\udc73\udb40\udc63\udb40\udc61\udb40\udc70\udb40\udc65\udb40\udc73"
+      ]
+    }
+  }
+}

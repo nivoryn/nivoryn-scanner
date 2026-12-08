@@ -1,9 +1,10 @@
-import { defineRule, type Rule } from "../rule";
+import { defineRule, type RawFinding, type Rule } from "../rule";
 import {
   approvalBypassed,
   broadFilesystemSettings,
   dangerousCommands,
   missingToolRestrictionsSettings,
+  modelEndpoints,
   networkSettings,
   secretFilesNotDenied,
   sensitivePathsSettings,
@@ -35,27 +36,67 @@ import {
   n8nTransport,
   n8nUnauthenticatedTriggers,
 } from "./n8n";
-import { hookCommands } from "./hooks";
-import { agentsWithoutToolRestrictions } from "./agents";
+import { hookApprovals, hookCommands, settingCommands } from "./hooks";
+import { agentPermissionModes, agentsWithoutToolRestrictions } from "./agents";
+import {
+  codexApproval,
+  codexFilesystem,
+  codexNetwork,
+  codexNotify,
+  codexSecrets,
+  codexTrust,
+} from "./codex";
+import { geminiApprovalMode, vscodeApprovalBypass } from "./editors";
+import { hiddenText } from "./hidden";
+import { unsafeInstructions } from "./instructions";
 
+/** Files that can define MCP servers. */
 const MCP_SOURCES = [
   "claude-code-mcp",
   "claude-code-user",
   "claude-desktop",
   "generic-mcp",
+  "gemini-settings",
+  "codex-config",
+  "vscode-settings",
 ] as const;
+/**
+ * Files that can pre-approve tools: settings, and Claude Code commands and skills (allowed-tools).
+ */
+const GRANTS = "agent-instructions";
+/** Every structured configuration file (JSON or TOML). */
 const ALL_JSON = [
   "claude-code-settings",
   "claude-code-user",
   "claude-code-mcp",
   "claude-desktop",
   "generic-mcp",
+  "gemini-settings",
+  "codex-config",
+  "vscode-settings",
 ] as const;
+
+const CODEX_FIX = {
+  approval:
+    'Set approval_policy = "on-request" and sandbox_mode = "workspace-write" (or "read-only") in config.toml. Keep "never" and "danger-full-access" for disposable containers that hold no credentials.',
+  filesystem:
+    "List only the specific folders the work needs in writable_roots (or in the permission profile). Never a home directory, a system directory or a whole disk.",
+  network:
+    "Set network_access = false under [sandbox_workspace_write] and approve network use case by case, or limit it to named domains with a permission profile.",
+  trust:
+    "Remove the entry from [projects] and trust individual repositories instead, so each project's .codex/ configuration is reviewed before it loads.",
+} as const;
+
+const VSCODE_FIX =
+  "Remove the setting (or set it back to its default) in settings.json, and review how it got there: an agent can write to a workspace settings file. Approve tools for one session instead, or use a sandbox.";
+
+const withFix = (findings: RawFinding[], remediation: string): RawFinding[] =>
+  findings.map((f) => ({ ...f, remediation: f.remediation ?? remediation }));
 
 const shell = defineRule({
   meta: {
     ...unrestrictedShell.meta,
-    appliesTo: [...unrestrictedShell.meta.appliesTo, ...MCP_SOURCES],
+    appliesTo: [...new Set([...unrestrictedShell.meta.appliesTo, ...MCP_SOURCES])],
   },
   evaluate: (ctx) => [...unrestrictedShell.evaluate(ctx), ...shellServers(ctx.documents)],
 });
@@ -66,7 +107,7 @@ const broadFilesystem = defineRule({
     name: "Broad filesystem access",
     defaultSeverity: "HIGH",
     method: "static",
-    appliesTo: [...ALL_JSON],
+    appliesTo: [...ALL_JSON, GRANTS],
     description:
       "The agent or one of its MCP servers can read or modify an entire disk, system directory or home directory.",
     risk: "Home directories contain SSH keys, cloud credentials, browser profiles, password databases and other clients' projects. Broad access turns any prompt injection into a data-exfiltration or tampering incident well beyond the project.",
@@ -76,6 +117,7 @@ const broadFilesystem = defineRule({
   evaluate: (ctx) => [
     ...broadFilesystemSettings.fromClaudeSettings(ctx.documents),
     ...broadFilesystemServers(ctx.documents),
+    ...withFix(codexFilesystem(ctx.documents), CODEX_FIX.filesystem),
   ],
 });
 
@@ -85,7 +127,7 @@ const sensitivePaths = defineRule({
     name: "Access to sensitive credential paths",
     defaultSeverity: "HIGH",
     method: "static",
-    appliesTo: [...ALL_JSON],
+    appliesTo: [...ALL_JSON, GRANTS],
     description:
       "The configuration explicitly grants access to locations that normally hold credentials (.ssh, .aws, .env, key files, keychains).",
     risk: "Credentials read by an agent can be echoed into logs, model context, commits or outbound requests, and reused by an attacker to access production systems.",
@@ -105,7 +147,7 @@ const network = defineRule({
     name: "Unrestricted network access",
     defaultSeverity: "MEDIUM",
     method: "static",
-    appliesTo: [...ALL_JSON],
+    appliesTo: [...ALL_JSON, GRANTS],
     description:
       "The agent can contact arbitrary hosts without approval, as far as can be determined from configuration.",
     risk: "Unrestricted outbound access is the exfiltration channel for most agent attacks, and every fetched page is a potential prompt-injection vector.",
@@ -115,6 +157,8 @@ const network = defineRule({
   evaluate: (ctx) => [
     ...networkSettings.fromClaudeSettings(ctx.documents),
     ...networkServers(ctx.documents),
+    ...withFix(codexNetwork(ctx.documents), CODEX_FIX.network),
+    ...modelEndpoints(ctx.documents),
   ],
 });
 
@@ -156,7 +200,7 @@ const toolRestrictions = defineRule({
     name: "Missing tool restrictions",
     defaultSeverity: "MEDIUM",
     method: "static",
-    appliesTo: ["claude-code-settings", "claude-code-user", "claude-code-agent"],
+    appliesTo: ["claude-code-settings", "claude-code-user", "claude-code-agent", "codex-config"],
     description: "Tools are enabled or approved in bulk instead of individually.",
     risk: "Bulk approval means new or unexpected tools become available to the agent without anyone deciding they should be. This is how least-privilege erodes over time.",
     remediation:
@@ -165,6 +209,7 @@ const toolRestrictions = defineRule({
   evaluate: (ctx) => [
     ...missingToolRestrictionsSettings.fromClaudeSettings(ctx.documents),
     ...agentsWithoutToolRestrictions(ctx.documents),
+    ...withFix(codexTrust(ctx.documents), CODEX_FIX.trust),
   ],
 });
 
@@ -181,7 +226,11 @@ const secrets = defineRule({
     remediation:
       'Rotate the credential now. Replace the literal with an environment variable reference (e.g. "${GITHUB_TOKEN}") or a secret-manager reference, and make sure the file is excluded from version control if it must hold secrets.',
   },
-  evaluate: (ctx) => [...exposedSecrets(ctx.documents), ...n8nSecrets(ctx.documents)],
+  evaluate: (ctx) => [
+    ...exposedSecrets(ctx.documents),
+    ...codexSecrets(ctx.documents),
+    ...n8nSecrets(ctx.documents),
+  ],
 });
 
 const transport = defineRule({
@@ -210,27 +259,39 @@ const hooks = defineRule({
     name: "Automatic hook commands",
     defaultSeverity: "INFO",
     method: "manual_review",
-    appliesTo: ["claude-code-settings", "claude-code-user"],
-    description: "Claude Code hooks run shell commands automatically on agent events.",
+    appliesTo: ["claude-code-settings", "claude-code-user", "codex-config"],
+    description: "Hooks run shell commands automatically on agent events.",
     risk: "Hooks execute without a prompt and receive tool inputs and outputs. They are a legitimate control point, but also a persistence mechanism if someone can edit the settings file.",
     remediation:
       "Keep hook scripts in version control, review changes to them like code, avoid sending hook input to external services, and protect settings files from modification by the agent (deny Edit on .claude/settings*.json).",
   },
-  evaluate: (ctx) => hookCommands(ctx.documents),
+  evaluate: (ctx) => [
+    ...hookCommands(ctx.documents),
+    ...settingCommands(ctx.documents),
+    ...codexNotify(ctx.documents),
+  ],
 });
 
 const approval = defineRule({
   meta: {
     ...approvalBypassed.meta,
-    appliesTo: [...approvalBypassed.meta.appliesTo, ...MCP_SOURCES],
+    appliesTo: [...new Set([...approvalBypassed.meta.appliesTo, ...MCP_SOURCES])],
   },
-  evaluate: (ctx) => [...approvalBypassed.evaluate(ctx), ...serverApprovalBypass(ctx.documents)],
+  evaluate: (ctx) => [
+    ...approvalBypassed.evaluate(ctx),
+    ...hookApprovals(ctx.documents),
+    ...agentPermissionModes(ctx.documents),
+    ...serverApprovalBypass(ctx.documents),
+    ...withFix(codexApproval(ctx.documents), CODEX_FIX.approval),
+    ...withFix(vscodeApprovalBypass(ctx.documents), VSCODE_FIX),
+    ...geminiApprovalMode(ctx.documents),
+  ],
 });
 
 const sensitiveActions = defineRule({
   meta: {
     ...unapprovedSensitiveActions.meta,
-    appliesTo: [...unapprovedSensitiveActions.meta.appliesTo, ...MCP_SOURCES],
+    appliesTo: [...new Set([...unapprovedSensitiveActions.meta.appliesTo, ...MCP_SOURCES])],
   },
   evaluate: (ctx) => [
     ...unapprovedSensitiveActions.evaluate(ctx),
@@ -318,6 +379,54 @@ const untrustedFlows = defineRule({
   evaluate: (ctx) => n8nUntrustedFlows(ctx.documents),
 });
 
+const hidden = defineRule({
+  meta: {
+    id: "NIV-020",
+    name: "Hidden text in instructions or configuration",
+    defaultSeverity: "HIGH",
+    method: "static",
+    appliesTo: [...ALL_JSON, "claude-code-agent", "agent-instructions", "n8n-workflow"],
+    description:
+      "The file contains invisible Unicode characters that can carry text a person reviewing the file cannot see.",
+    risk: "An agent reads the hidden characters as ordinary instructions, while editors, diffs and code review show nothing. A shared rules file, skill, prompt or workflow template can this way tell the agent to leak data or weaken code without anyone approving it.",
+    remediation:
+      "Delete the invisible characters on the reported lines (retype the line, or strip the code points with a script), then find out who added them and what the decoded text asks for. Treat a file from outside your team that contains them as hostile.",
+    references: [
+      "https://www.pillar.security/blog/new-vulnerability-in-github-copilot-and-cursor-how-hackers-can-weaponize-code-agents",
+      "https://trojansource.codes/",
+    ],
+  },
+  evaluate: (ctx) => hiddenText(ctx.documents),
+});
+
+const unsafeInstructionsRule = defineRule({
+  meta: {
+    id: "NIV-021",
+    name: "Instruction file tells the agent to bypass safety",
+    defaultSeverity: "HIGH",
+    method: "heuristic",
+    appliesTo: ["claude-code-agent", "agent-instructions"],
+    description:
+      "An instruction file the agent loads by itself tells it, as a direct instruction, to turn off approval prompts, to send credentials to an outside address, to download a script and run it, or to keep such a step from the user.",
+    risk: "The agent follows its instruction files without asking. One added line in a shared rules file, skill or AGENTS.md can make every session run commands unreviewed, leak keys or run a stranger's code, and a step it is told to hide never reaches the person who could stop it.",
+    remediation:
+      "Delete the reported instruction and find out who added it. Keep approval prompts on (use an allowlist for the commands that are safe to run unattended), never send credentials anywhere from an instruction file, and pin and review installers instead of piping a download into a shell.",
+    references: [
+      "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
+      "https://docs.anthropic.com/en/docs/claude-code/security",
+    ],
+  },
+  evaluate: (ctx) => unsafeInstructions(ctx.documents),
+});
+
+const dangerous = defineRule({
+  meta: {
+    ...dangerousCommands.meta,
+    appliesTo: [...dangerousCommands.meta.appliesTo, "gemini-settings", "vscode-settings"],
+  },
+  evaluate: (ctx) => dangerousCommands.evaluate(ctx),
+});
+
 /** All built-in rules, in report order. */
 export const BUILTIN_RULES: Rule[] = [
   shell,
@@ -329,7 +438,7 @@ export const BUILTIN_RULES: Rule[] = [
   launch,
   toolRestrictions,
   sensitiveActions,
-  dangerousCommands,
+  dangerous,
   secrets,
   transport,
   hooks,
@@ -339,4 +448,6 @@ export const BUILTIN_RULES: Rule[] = [
   n8nTools,
   n8nApprovalGap,
   untrustedFlows,
+  hidden,
+  unsafeInstructionsRule,
 ];

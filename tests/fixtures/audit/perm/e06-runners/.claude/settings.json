@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3.12:*)",
+      "Bash(bash -lc:*)",
+      "Bash(npx -y:*)",
+      "Bash(pnpm dlx:*)",
+      "Bash(npm exec:*)",
+      "Bash(python -m:*)",
+      "Bash(node -p:*)",
+      "Bash(deno run:*)",
+      "Bash(pip install:*)",
+      "Bash(make:*)",
+      "Bash(go run:*)",
+      "Bash(docker exec:*)",
+      "Bash(tsx:*)",
+      "Bash(sed:*)",
+      "Bash(tee:*)",
+      "Bash(timeout:*)",
+      "Bash(nohup:*)",
+      "Bash(py:*)",
+      "Bash(git -c:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}

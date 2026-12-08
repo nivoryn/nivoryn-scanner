@@ -1,0 +1,77 @@
+{
+  "mcpServers": {
+    "envwrap": {
+      "command": "env",
+      "args": [
+        "NODE_ENV=production",
+        "npx",
+        "-y",
+        "some-mcp-server"
+      ]
+    },
+    "bunx": {
+      "command": "bun",
+      "args": [
+        "x",
+        "some-mcp-server"
+      ]
+    },
+    "deno": {
+      "command": "deno",
+      "args": [
+        "run",
+        "-A",
+        "npm:some-mcp-server"
+      ]
+    },
+    "podman": {
+      "command": "podman",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "ghcr.io/acme/mcp:latest"
+      ]
+    },
+    "dcr": {
+      "command": "docker",
+      "args": [
+        "container",
+        "run",
+        "-i",
+        "--rm",
+        "acme/mcp"
+      ]
+    },
+    "npmx": {
+      "command": "npm",
+      "args": [
+        "x",
+        "--yes",
+        "some-mcp-server"
+      ]
+    },
+    "pnpx": {
+      "command": "pnpx",
+      "args": [
+        "some-mcp-server"
+      ]
+    },
+    "uvrun": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--with",
+        "some-mcp-server",
+        "some-mcp-server"
+      ]
+    },
+    "npxc": {
+      "command": "npx",
+      "args": [
+        "-c",
+        "some-mcp-server --stdio"
+      ]
+    }
+  }
+}

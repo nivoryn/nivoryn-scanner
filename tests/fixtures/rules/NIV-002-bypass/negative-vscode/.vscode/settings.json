@@ -1,0 +1,8 @@
+{
+  "chat.tools.global.autoApprove": false,
+  "chat.permissions.default": "default",
+  "chat.defaultConfiguration": {
+    "approvals": "manual",
+    "mode": "interactive"
+  }
+}

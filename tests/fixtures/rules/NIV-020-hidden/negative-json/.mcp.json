@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "docs": {
+      "command": "docs-mcp",
+      "args": [
+        "--label",
+        "Docs \ud83d\ude00",
+        "--pattern",
+        "\\u202e"
+      ]
+    }
+  }
+}

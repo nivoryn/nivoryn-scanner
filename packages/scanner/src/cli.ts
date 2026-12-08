@@ -10,7 +10,7 @@ import {
   type Severity,
   type ReviewAnnotations,
 } from "@nivoryn/shared";
-import { BUILTIN_RULES } from "@nivoryn/rules";
+import { BUILTIN_RULES, standardLabel } from "@nivoryn/rules";
 import {
   renderHtml,
   renderJson,
@@ -89,9 +89,26 @@ export function coverageGap(result: ScanResult): string | undefined {
   const notEvaluated = result.sources.filter((s) => s.status !== "parsed").length;
   if (notEvaluated > 0)
     return `${notEvaluated} file${notEvaluated === 1 ? "" : "s"} could not be evaluated`;
+  const failedRules = result.coverage.filter((c) => (c.failedSources ?? 0) > 0).length;
+  if (failedRules > 0)
+    return `${failedRules} rule${failedRules === 1 ? "" : "s"} could not be evaluated on every file`;
   if (!result.sources.some((s) => s.status === "parsed"))
     return "no supported agent configuration was found, so nothing was checked";
   return undefined;
+}
+
+/** Read a JSON file named on the command line; errors name the file, never its content. */
+async function readJsonFile(path: string, what: string): Promise<unknown> {
+  const text = await readFile(resolve(path), "utf8").catch((err: NodeJS.ErrnoException) => {
+    throw new ScanError(
+      `${what} ${printable(path, 200)} could not be read (${err.code ?? "error"}).`,
+    );
+  });
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new ScanError(`${what} ${printable(path, 200)} is not valid JSON.`);
+  }
 }
 
 export function buildProgram(
@@ -167,7 +184,7 @@ export function buildProgram(
             );
           if (base.project.name !== result.project.name)
             io.stderr(
-              `nivoryn: baseline was made for project "${printable(base.project.name)}", this scan is of "${result.project.name}"; comparing anyway.\n`,
+              `nivoryn: baseline was made for project "${printable(base.project.name)}", this scan is of "${printable(result.project.name)}"; comparing anyway.\n`,
             );
           result = applyBaseline(result, base, opts.baseline);
         }
@@ -213,7 +230,7 @@ export function buildProgram(
     )
     .option("-o, --output <file>", "write the report to this file")
     .action(async (opts: { scan: string; review?: string; format: Format; output?: string }) => {
-      const scanJson = JSON.parse(await readFile(resolve(opts.scan), "utf8"));
+      const scanJson = await readJsonFile(opts.scan, "scan result");
       const parsedScan = scanResultSchema.safeParse(scanJson);
       if (!parsedScan.success)
         throw new ScanError(
@@ -222,11 +239,11 @@ export function buildProgram(
       let review: ReviewAnnotations | undefined;
       if (opts.review) {
         const parsedReview = reviewAnnotationsSchema.safeParse(
-          JSON.parse(await readFile(resolve(opts.review), "utf8")),
+          await readJsonFile(opts.review, "review annotations"),
         );
         if (!parsedReview.success)
           throw new ScanError(
-            `${opts.review} is not valid review annotations: ${parsedReview.error.issues[0]?.path.join(".")} ${parsedReview.error.issues[0]?.message}`,
+            `${printable(opts.review, 200)} is not valid review annotations (${printable(parsedReview.error.issues[0]?.path.join(".") ?? "", 80)}).`,
           );
         review = parsedReview.data;
         const unknown = Object.keys(review.findings ?? {}).filter(
@@ -234,7 +251,7 @@ export function buildProgram(
         );
         if (unknown.length)
           throw new ScanError(
-            `Review references findings that are not in the scan: ${unknown.join(", ")}`,
+            `Review references findings that are not in the scan: ${printable(unknown.join(", "), 200)}`,
           );
       }
       await emit(opts.format, parsedScan.data as ScanResult, review, opts.output, io, false, false);
@@ -275,11 +292,84 @@ export function buildProgram(
     });
 
   program
+    .command("explain")
+    .argument("<rule>", 'rule ID, e.g. "NIV-010" (also "niv-10" or "10")')
+    .description(
+      "explain one rule: what it finds, why it matters, how to fix it, CWE and OWASP labels",
+    )
+    .option("--json", "output as JSON", false)
+    .action((id: string, opts: { json: boolean }) => {
+      const rule = findRule(id);
+      if (!rule) {
+        io.stderr(
+          `nivoryn: unknown rule ${printable(id, 40)}. Run "nivoryn rules" for the list (NIV-001 to ${BUILTIN_RULES[BUILTIN_RULES.length - 1]!.meta.id}).\n`,
+        );
+        state.exitCode = 2;
+        return;
+      }
+      const m = rule.meta;
+      if (opts.json) {
+        io.stdout(JSON.stringify(m, null, 2) + "\n");
+        return;
+      }
+      const wrap = (text: string): string[] => wrapText(text, 76).map((l) => `  ${l}`);
+      const out: string[] = [
+        "",
+        `${m.id}  ${m.name}`,
+        `Default severity: ${m.defaultSeverity}   Method: ${m.method}`,
+        "",
+        "What it finds",
+        ...wrap(m.description),
+        "",
+        "Why it matters",
+        ...wrap(m.risk),
+        "",
+        "How to fix it",
+        ...wrap(m.remediation),
+        "",
+        "Checks these files",
+        ...wrap(m.appliesTo.join(", ")),
+      ];
+      if (m.standards) {
+        out.push("", "Standards (a mapping, not a certification)");
+        for (const sid of [...m.standards.cwe, ...m.standards.owasp])
+          out.push(...wrap(standardLabel(sid)).map((l, i) => (i === 0 ? l : `    ${l}`)));
+      }
+      if (m.references?.length) {
+        out.push("", "References");
+        for (const r of m.references) out.push(`  ${r}`);
+      }
+      out.push("", `Documentation: https://getnivoryn.com/docs#${m.id}`, "");
+      io.stdout(out.join("\n") + "\n");
+    });
+
+  program
     .command("version")
     .description("print the version")
     .action(() => io.stdout(`nivoryn ${VERSION}\n`));
 
   return program;
+}
+
+/** "NIV-010", "niv-010", "NIV-10", "niv10" or "10" find NIV-010. */
+export function findRule(input: string): (typeof BUILTIN_RULES)[number] | undefined {
+  const m = /^\s*(?:niv-?)?0*(\d{1,3})\s*$/i.exec(input);
+  if (!m) return undefined;
+  const id = `NIV-${m[1]!.padStart(3, "0")}`;
+  return BUILTIN_RULES.find((r) => r.meta.id === id);
+}
+
+function wrapText(text: string, width: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<number> {
@@ -302,10 +392,11 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
       return 2;
     }
     if (err instanceof SyntaxError) {
-      io.stderr(`nivoryn: invalid JSON input (${e.message})\n`);
+      // The message quotes bytes of the file (possibly escape sequences or part of a secret).
+      io.stderr(`nivoryn: invalid JSON input\n`);
       return 2;
     }
-    io.stderr(`nivoryn: scan failed: ${e.message ?? String(err)}\n`);
+    io.stderr(`nivoryn: scan failed: ${printable(e.message ?? "unknown error", 300)}\n`);
     return 2;
   }
 }

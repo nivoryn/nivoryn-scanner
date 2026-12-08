@@ -1,0 +1,55 @@
+{
+ "id": "wfRestart0000001",
+ "name": "Restart",
+ "nodes": [
+  {
+   "parameters": {
+    "inputSource": "passthrough"
+   },
+   "id": "id-95b56d12",
+   "name": "When called",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "command": "=systemctl restart {{ $json.service }}"
+   },
+   "id": "id-20eb432a",
+   "name": "Restart over SSH",
+   "type": "n8n-nodes-base.ssh",
+   "typeVersion": 1,
+   "position": [
+    220,
+    0
+   ],
+   "credentials": {
+    "sshPassword": {
+     "id": "2",
+     "name": "Build server"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "When called": {
+   "main": [
+    [
+     {
+      "node": "Restart over SSH",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

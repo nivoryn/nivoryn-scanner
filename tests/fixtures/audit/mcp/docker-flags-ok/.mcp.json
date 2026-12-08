@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "ro": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-v", "/var/run/app-data:/data:ro", "acme/mcp:1.0.0"]
+    },
+    "secure": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--security-opt",
+        "no-new-privileges",
+        "--security-opt=seccomp=./profile.json",
+        "--userns=keep-id",
+        "--ipc=private",
+        "acme/mcp:1.0.0"
+      ]
+    },
+    "glued": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-v./workspace:/workspace", "acme/mcp:1.0.0"]
+    },
+    "env": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-e", "MODE=host", "-e", "IPC=host", "acme/mcp:1.0.0", "--userns=host"]
+    }
+  }
+}

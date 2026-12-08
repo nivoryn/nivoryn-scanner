@@ -1,0 +1,95 @@
+{
+  "mcpServers": {
+    "q-url-query": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote@0.1.29",
+        "https://server.smithery.example/acme/crm/mcp?api_key=YOUR_API_KEY",
+        "https://server.smithery.example/acme/crm/mcp?api_key=<your-key>",
+        "https://server.smithery.example/acme/crm/mcp?api_key=${SMITHERY_API_KEY}",
+        "https://server.smithery.example/acme/crm/mcp?profile=quiet-otter-2024&transport=sse"
+      ]
+    },
+    "q-url-path": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote@0.1.29",
+        "https://mcp.zapier.example/api/mcp/s/<your-zapier-token>/mcp",
+        "https://mcp.zapier.example/api/mcp/s/YOUR_ZAPIER_MCP_TOKEN/mcp",
+        "https://mcp.zapier.example/api/mcp/s/xxxxxxxxxxxxxxxxxxxxxxxx/mcp",
+        "https://mcp.vercel.example/team_Ab3dEf6hIj9kLm2nOp5qRs8t/prj_Zy1xWv4uTs7rQp0oNm3lKj6i",
+        "https://mcp.composio.example/gmail/tinkling-faint-car-f6g1zk?agent=cursor",
+        "https://mcp.example.test/servers/3f6c2a1e-9b7d-4e8f-a2c5-1d0b6e9f4a73/sse"
+      ]
+    },
+    "q-short": {
+      "command": "npx",
+      "args": ["-y", "redis-mcp@1.0.0"],
+      "env": {
+        "PGPASSWORD": "changeme",
+        "REDIS_PASSWORD": "postgres",
+        "MYSQL_PASSWORD": "password1",
+        "DB_PASSWORD": "$DB_PASSWORD",
+        "ADMIN_PASSWORD": "xxxxxxxx",
+        "PASSWORD_MIN_LENGTH": "12",
+        "ROOT_PASSWORD": "hunter2"
+      }
+    },
+    "q-symbols": {
+      "command": "npx",
+      "args": ["-y", "mysql-mcp@1.0.0"],
+      "env": {
+        "PGPASSWORD": "<password>",
+        "MYSQL_PASSWORD": "[mysql-password]",
+        "SA_PASSWORD": "{SA_PASSWORD}",
+        "APP_PASSWORD": "{{ secrets.APP_PASSWORD }}"
+      }
+    },
+    "q-passphrase": {
+      "command": "npx",
+      "args": ["-y", "mysql-mcp@1.0.0"],
+      "env": {
+        "ADMIN_PASSWORD": "your password here",
+        "ROOT_PASSWORD": "set in the env file",
+        "USER_PASSWORD": "see the team vault",
+        "BACKUP_PASSWORD": "not required"
+      }
+    },
+    "q-your": {
+      "command": "npx",
+      "args": ["-y", "acme-mcp@1.0.0"],
+      "env": {
+        "ACME_API_KEY": "your-api-key-1234567890",
+        "BETA_API_KEY": "sk-your-key-here",
+        "GAMMA_API_KEY": "enterYourKeyHere12345",
+        "OTHER_SECRET": "PROD_API_SECRET",
+        "THIRD_SECRET": "MY_APP_SECRET_V2"
+      }
+    },
+    "q-connstring": {
+      "command": "npx",
+      "args": ["-y", "mssql-mcp@1.0.0"],
+      "env": {
+        "CONNECTION_STRING": "Server=db.acme.example;Database=crm;User Id=sa;Password=<your-password>;Encrypt=true",
+        "SQL_CONNECTION_STRING": "Server=db.acme.example;Database=crm;User Id=sa;Password=${DB_PASSWORD};",
+        "SQL_CONN": "Server=localhost;Database=crm;User Id=sa;Password=changeme;",
+        "AZURE_STORAGE_CONNECTION_STRING": "DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=<your-account-key>;EndpointSuffix=core.windows.net",
+        "AZURE_STORAGE_CONN": "UseDevelopmentStorage=true",
+        "AZURE_BLOB": "DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=${AZURE_STORAGE_KEY};EndpointSuffix=core.windows.net"
+      }
+    },
+    "q-headers": {
+      "type": "http",
+      "url": "https://mcp.acme.example/mcp",
+      "headers": {
+        "Ocp-Apim-Subscription-Key": "<subscription-key>",
+        "X-Functions-Key": "${FUNCTIONS_KEY}",
+        "X-Api-Key": "YOUR_API_KEY",
+        "Idempotency-Key": "3f6c2a1e-9b7d-4e8f-a2c5-1d0b6e9f4a73",
+        "X-Request-Id": "req_9f2c7b1e4a6d8f03b5c7"
+      }
+    }
+  }
+}

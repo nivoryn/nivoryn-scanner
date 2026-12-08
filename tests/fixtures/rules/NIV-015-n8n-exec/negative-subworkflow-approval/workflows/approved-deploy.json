@@ -1,0 +1,123 @@
+{
+ "id": "wfApproved000001",
+ "name": "Approved deploy",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "deploy",
+    "authentication": "headerAuth"
+   },
+   "id": "id-0de9c2fa",
+   "name": "Deploy request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "sendAndWait",
+    "select": "channel",
+    "channelId": {
+     "__rl": true,
+     "value": "C0123",
+     "mode": "id"
+    },
+    "message": "Deploy?"
+   },
+   "id": "id-3d854aaf",
+   "name": "Ask ops",
+   "type": "n8n-nodes-base.slack",
+   "typeVersion": 2.3,
+   "position": [
+    220,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "conditions": [
+      {
+       "leftValue": "={{ $json.data.approved }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ]
+    }
+   },
+   "id": "id-e8ada374",
+   "name": "Approved?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    440,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "workflowId": {
+     "__rl": true,
+     "value": "wfDeployStep0002",
+     "mode": "list",
+     "cachedResultName": ""
+    }
+   },
+   "id": "id-807ad002",
+   "name": "Run deploy",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    660,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Deploy request": {
+   "main": [
+    [
+     {
+      "node": "Ask ops",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask ops": {
+   "main": [
+    [
+     {
+      "node": "Approved?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved?": {
+   "main": [
+    [
+     {
+      "node": "Run deploy",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

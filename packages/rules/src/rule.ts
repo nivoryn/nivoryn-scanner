@@ -16,6 +16,8 @@ export interface RawFinding {
   evidence: Evidence[];
   /** Optional extra explanation appended to the rule description. */
   detail?: string;
+  /** How to fix this finding, when the rule's general advice names another product's settings. */
+  remediation?: string;
   server?: string;
   /**
    * Literal credential values this finding is about. Never emitted: the engine removes every

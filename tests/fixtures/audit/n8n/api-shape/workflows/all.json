@@ -1,0 +1,105 @@
+{
+  "data": [
+    {
+      "name": "Ops",
+      "nodes": [
+        {
+          "name": "Incoming request",
+          "type": "n8n-nodes-base.webhook",
+          "typeVersion": 2,
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "in",
+            "options": {}
+          },
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Support agent",
+          "type": "@n8n/n8n-nodes-langchain.agent",
+          "typeVersion": 1.7,
+          "parameters": {
+            "promptType": "define",
+            "text": "={{ $json.body.message }}",
+            "options": {}
+          },
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "OpenAI Chat Model",
+          "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+          "typeVersion": 1.2,
+          "parameters": {
+            "model": {
+              "__rl": true,
+              "value": "gpt-4o-mini",
+              "mode": "list"
+            },
+            "options": {}
+          },
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Shell",
+          "type": "n8n-nodes-base.executeCommandTool",
+          "typeVersion": 1,
+          "parameters": {
+            "command": "={{ $fromAI('cmd') }}"
+          },
+          "position": [
+            0,
+            0
+          ]
+        }
+      ],
+      "connections": {
+        "Incoming request": {
+          "main": [
+            [
+              {
+                "node": "Support agent",
+                "type": "main",
+                "index": 0
+              }
+            ]
+          ]
+        },
+        "OpenAI Chat Model": {
+          "ai_languageModel": [
+            [
+              {
+                "node": "Support agent",
+                "type": "ai_languageModel",
+                "index": 0
+              }
+            ]
+          ]
+        },
+        "Shell": {
+          "ai_tool": [
+            [
+              {
+                "node": "Support agent",
+                "type": "ai_tool",
+                "index": 0
+              }
+            ]
+          ]
+        }
+      },
+      "active": true,
+      "settings": {},
+      "pinData": {}
+    }
+  ],
+  "nextCursor": null
+}

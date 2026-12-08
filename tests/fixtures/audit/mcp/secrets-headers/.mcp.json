@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "g": {
+      "type": "http",
+      "url": "https://mcp.acme.example/mcp",
+      "headers": {
+        "X-Goog-Api-Key": "FAKEgoog0123456789abcdefghijklmnop",
+        "Ocp-Apim-Subscription-Key": "0123456789abcdef0123456789abcdefFAKE",
+        "apikey": "FAKEsupa0123456789abcdefghijklmnop",
+        "X-Functions-Key": "FAKEfunc0123456789abcdefghijklmnop=="
+      }
+    }
+  }
+}

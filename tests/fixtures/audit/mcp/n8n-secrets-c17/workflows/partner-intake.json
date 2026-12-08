@@ -1,0 +1,78 @@
+{
+  "name": "Partner intake",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-inbound",
+        "options": {},
+        "authentication": "headerAuth"
+      },
+      "id": "44119356-0000-4000-8000-000000000000",
+      "name": "Incoming request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "1",
+          "name": "Header Auth account"
+        }
+      },
+      "webhookId": "5b1f9a52-7c1e-4d0b-9a55-2f1e7c3d9b10"
+    },
+    {
+      "parameters": {},
+      "id": "50048371-0000-4000-8000-000000000000",
+      "name": "Store",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        440,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Incoming request": {
+      "main": [
+        [
+          {
+            "node": "Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {
+    "Incoming request": [
+      {
+        "json": {
+          "headers": {
+            "host": "n8n.acme.test",
+            "content-type": "application/json",
+            "x-webhook-secret": "d8f2c71a9e4b4c3f8a6e2b1d7c9f0a35",
+            "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwYXJ0bmVyLTQyIiwiaWF0IjoxNzMzNDQ0MDAwfQ.k2Jd8Qx7Lm4Np9Rt1Vw3Yz5Ab7Cd9Ef1Gh3Ij5Kl7M"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "email": "jane@customer.test",
+            "message": "Hi"
+          },
+          "webhookUrl": "https://n8n.acme.test/webhook/support-inbound",
+          "executionMode": "production"
+        }
+      }
+    ]
+  }
+}

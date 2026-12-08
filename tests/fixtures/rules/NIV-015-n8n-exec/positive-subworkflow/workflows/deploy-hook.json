@@ -1,0 +1,50 @@
+{
+ "id": "wfDeployHook0001",
+ "name": "Deploy hook",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "deploy"
+   },
+   "id": "id-0de9c2fa",
+   "name": "Deploy request",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "workflowId": "wfDeployStep0001"
+   },
+   "id": "id-807ad002",
+   "name": "Run deploy",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1,
+   "position": [
+    220,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Deploy request": {
+   "main": [
+    [
+     {
+      "node": "Run deploy",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

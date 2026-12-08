@@ -37,7 +37,15 @@ export type SourceKind =
   | "claude-code-agent"
   | "claude-desktop"
   | "generic-mcp"
-  | "n8n-workflow";
+  | "n8n-workflow"
+  /** Gemini CLI settings.json (MCP servers plus tool pre-approvals). */
+  | "gemini-settings"
+  /** OpenAI Codex CLI config.toml. */
+  | "codex-config"
+  /** VS Code settings.json (agent auto-approval settings). */
+  | "vscode-settings"
+  /** Instruction and rules files an agent loads by itself (AGENTS.md, CLAUDE.md, .cursor/rules …). */
+  | "agent-instructions";
 
 export interface ConfigSource {
   /** Path relative to the scan root, or an absolute path with the home directory replaced by "~". */
@@ -57,7 +65,7 @@ export interface SourceStatus extends ConfigSource {
 export interface Evidence {
   /** Display path of the file that contains the evidence. */
   file: string;
-  /** RFC 6901 JSON pointer, or "frontmatter:<key>" for Markdown agents. */
+  /** RFC 6901 JSON pointer (also for TOML files), or "frontmatter:<key>" for Markdown agents. */
   pointer?: string;
   /** 1-based line number when it could be determined. */
   line?: number;
@@ -111,6 +119,22 @@ export interface Finding {
   server?: string;
   /** Set on every finding except NIV-000 diagnostics when the scan was compared with a baseline. */
   baselineState?: BaselineState;
+  /** The rule's CWE and OWASP labels (absent for NIV-000 diagnostics and in reports before 0.4.0). */
+  standards?: RuleStandards;
+}
+
+/**
+ * Weakness and risk categories a rule maps to. A mapping to help triage and reporting, not a
+ * certification: a finding shows the weakness exists in the configuration, not that it was exploited.
+ */
+export interface RuleStandards {
+  /** MITRE CWE identifiers, e.g. "CWE-798". */
+  cwe: string[];
+  /**
+   * OWASP Top 10 entries, e.g. "LLM03:2026" (Top 10 for LLM Applications 2026) or "ASI02"
+   * (Top 10 for Agentic Applications 2026).
+   */
+  owasp: string[];
 }
 
 export interface RuleMetadata {
@@ -124,6 +148,8 @@ export interface RuleMetadata {
   /** Source kinds this rule inspects. Used to report coverage honestly. */
   appliesTo: SourceKind[];
   references?: string[];
+  /** CWE and OWASP labels. Set on every built-in rule. */
+  standards?: RuleStandards;
 }
 
 export interface RuleCoverage {
@@ -133,6 +159,11 @@ export interface RuleCoverage {
   status: "evaluated" | "not_applicable";
   sourcesEvaluated: number;
   findings: number;
+  /**
+   * Files this rule stopped on with an internal error. Its result for them is unknown and the scan
+   * is reported as incomplete. Absent when the rule ran on every applicable file.
+   */
+  failedSources?: number;
 }
 
 export interface ScanSummary {

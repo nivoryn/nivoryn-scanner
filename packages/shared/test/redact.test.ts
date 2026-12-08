@@ -76,6 +76,28 @@ describe("helpers", () => {
     }
     expect(isVariableReference("abc123")).toBe(false);
   });
+  it("does not treat a credential used as a ${VAR:-default} fallback as a reference", () => {
+    const token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    expect(isVariableReference("${GITHUB_PERSONAL_ACCESS_TOKEN:-" + token + "}")).toBe(false);
+    expect(isVariableReference("${API_KEY:-9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c}")).toBe(false);
+    expect(isVariableReference("${PORT:-3000}")).toBe(true);
+    expect(isVariableReference("${LOG_LEVEL:-info}")).toBe(true);
+    expect(isVariableReference("${TOKEN:-}")).toBe(true);
+    expect(isVariableReference("${TOKEN:-your-token-here}")).toBe(true);
+    // A password in a URL to this machine or a compose service is a local dev default.
+    expect(isVariableReference("${DB_URL:-postgres://postgres:postgres@localhost:5432/app}")).toBe(
+      true,
+    );
+    expect(isVariableReference("${DB_URL:-postgresql://app:Xk92mQ7vLp3Rt8Zw@db:5432/app}")).toBe(
+      true,
+    );
+    // The same password to a hosted database is a committed secret.
+    expect(
+      isVariableReference(
+        "${DB_URL:-postgresql://app:Xk92mQ7vLp3Rt8Zw@db.example-host.io:5432/app}",
+      ),
+    ).toBe(false);
+  });
   it("detects formats without returning values", () => {
     expect(detectSecretFormats("AKIAIOSFODNN7EXAMPLE")).toEqual(["AWS access key ID"]);
   });

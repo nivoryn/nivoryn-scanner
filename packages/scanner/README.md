@@ -2,7 +2,7 @@
 
 **Every AI action must earn permission.**
 
-Local-first security scanner for AI agent configurations: Claude Code, Claude Desktop and MCP (`.mcp.json`, Cursor, VS Code). It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets — and explains each one with evidence and a fix.
+Local-first security scanner for AI agent configurations: Claude Code, Codex CLI, Gemini CLI, VS Code, Cursor, Claude Desktop, other MCP clients and n8n workflow exports. It also checks agent instruction files (AGENTS.md, CLAUDE.md, rules files) for hidden text. It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets — and explains each one with evidence and a fix.
 
 - Runs locally. No telemetry, no network requests, no uploads.
 - Never executes MCP servers or commands found in configuration.
@@ -19,6 +19,10 @@ npx nivoryn scan --fail-on high --baseline nivoryn-baseline.json  # ... only if 
 npx nivoryn scan --include-user-config # also ~/.claude, Claude Desktop, Cursor
 npx nivoryn rules                      # what is checked
 ```
+
+To scan a repository you do not trust, run `npx` from a neutral folder with `--path`
+(`cd ~ && npx nivoryn scan --path /path/to/repo`): inside the repository, its own `.npmrc` and
+`node_modules` decide which package `npx` runs. The scanner never runs anything it finds.
 
 Exit codes: `0` completed · `1` `--fail-on` met · `2` scan failed (or the `--baseline` file is missing or invalid).
 

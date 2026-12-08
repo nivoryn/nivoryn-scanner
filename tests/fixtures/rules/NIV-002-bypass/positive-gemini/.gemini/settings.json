@@ -1,0 +1,11 @@
+{
+  "general": {
+    "defaultApprovalMode": "auto_edit"
+  },
+  "mcpServers": {
+    "tracker": {
+      "httpUrl": "https://tracker.example.com/mcp",
+      "trust": true
+    }
+  }
+}

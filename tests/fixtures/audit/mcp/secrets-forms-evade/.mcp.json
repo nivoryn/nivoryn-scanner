@@ -1,0 +1,102 @@
+{
+  "mcpServers": {
+    "m01-smithery": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote@0.1.29",
+        "https://server.smithery.example/acme/crm/mcp?api_key=9f2c7b1e4a6d8f03b5c7e9a1d3f5b7c9FAKE"
+      ]
+    },
+    "m01-zap": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote@0.1.29",
+        "https://mcp.zapier.example/api/mcp/s/FAKE9fQ2xL7mR4tV8bN1cK6pW3yH5jD0sA2eZZ/mcp"
+      ]
+    },
+    "m02-pg": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "postgresql://agent@db.acme.example/crm"
+      ],
+      "env": {
+        "PGPASSWORD": "Winter2024!"
+      }
+    },
+    "m02-redis": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "redis-mcp@1.0.0"
+      ],
+      "env": {
+        "REDIS_PASSWORD": "hunter2FAKE"
+      }
+    },
+    "m03-pg": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "postgresql://agent@db.acme.example/crm"
+      ],
+      "env": {
+        "PGPASSWORD": "k8#Lm<2pQ9!vX{4zT"
+      }
+    },
+    "m03-my": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mysql-mcp@1.0.0"
+      ],
+      "env": {
+        "MYSQL_PASSWORD": "Qw7[mN2}pL9xR4vB",
+        "ADMIN_PASSWORD": "orbit lantern pepper quartz"
+      }
+    },
+    "m03-api": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "acme-mcp@1.0.0"
+      ],
+      "env": {
+        "ACME_API_KEY": "FAKEyourk9f2c7b1e4a6d8f03b5c7e9",
+        "OTHER_SECRET": "PROD_9F8A7B6C5D4E3F2A"
+      }
+    },
+    "m17-mssql": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mssql-mcp@1.0.0"
+      ],
+      "env": {
+        "CONNECTION_STRING": "Server=db.acme.example;Database=crm;User Id=sa;Password=FAKEpassw0rd!2024;Encrypt=true"
+      }
+    },
+    "m17-az": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "azure-mcp@1.0.0"
+      ],
+      "env": {
+        "AZURE_STORAGE_CONNECTION_STRING": "DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=FAKEb64FAKEb64FAKEb64FAKEb64FAKEb64FAKEb64==;EndpointSuffix=core.windows.net"
+      }
+    },
+    "hdr": {
+      "type": "http",
+      "url": "https://mcp.acme.example/mcp",
+      "headers": {
+        "Ocp-Apim-Subscription-Key": "0123456789abcdef0123456789abcdefFAKE",
+        "X-Functions-Key": "FAKEfunc0123456789abcdefghijklmnop=="
+      }
+    }
+  }
+}

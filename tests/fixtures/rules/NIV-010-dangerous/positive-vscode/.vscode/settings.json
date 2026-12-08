@@ -1,0 +1,8 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "rm": true,
+    "curl": true,
+    "sudo": true,
+    "git push": true
+  }
+}

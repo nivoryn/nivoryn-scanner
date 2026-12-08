@@ -33,7 +33,7 @@ inputs:
   version:
     description: "nivoryn npm version to run. Defaults to the version this action release was tested with."
     required: false
-    default: "0.2.0"
+    default: "0.3.0"
 
 runs:
   using: "composite"
@@ -44,7 +44,8 @@ runs:
         node-version: "22"
 
     # Inputs are passed as environment variables, never interpolated into the script, so a
-    # crafted input value cannot inject shell commands.
+    # crafted input value cannot inject shell commands. Nothing from the scanned repository is
+    # executed or used to choose the scanner (see the install step below).
     - name: Run nivoryn scan
       shell: bash
       env:
@@ -74,4 +75,19 @@ runs:
         if [ -n "$NIVORYN_BASELINE" ]; then
           args+=(--baseline "$NIVORYN_BASELINE")
         fi
-        npx --yes "nivoryn@${NIVORYN_VERSION}" "${args[@]}"
+        # Install the scanner OUTSIDE the repository being scanned. Run in the checkout, npx would
+        # read the repository's .npmrc (registry) and execute a node_modules/nivoryn committed to
+        # it, so a pull request could replace the scanner with one that always passes.
+        # Here: an empty folder in the runner's temp directory, the public registry named
+        # explicitly, no install scripts, and registry signatures checked before running.
+        cli_dir="${RUNNER_TEMP:-/tmp}/nivoryn-cli-$$"
+        rm -rf "$cli_dir" && mkdir -p "$cli_dir"
+        (
+          cd "$cli_dir"
+          printf '{"name":"nivoryn-action-runner","private":true}\n' > package.json
+          : > .npmrc
+          npm install --no-save --ignore-scripts --no-audit --no-fund --loglevel=error \
+            --registry=https://registry.npmjs.org/ "nivoryn@${NIVORYN_VERSION}"
+          npm audit signatures --registry=https://registry.npmjs.org/ --loglevel=error
+        )
+        node "$cli_dir/node_modules/nivoryn/dist/cli.js" "${args[@]}"

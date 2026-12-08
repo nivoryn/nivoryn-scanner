@@ -1,0 +1,5 @@
+[projects."/Users/dev"]
+trust_level = "trusted"
+
+[projects."/Users/dev/code/acme-api"]
+trust_level = "trusted"

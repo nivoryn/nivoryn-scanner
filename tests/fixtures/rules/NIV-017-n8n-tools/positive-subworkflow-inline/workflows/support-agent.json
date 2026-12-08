@@ -1,0 +1,106 @@
+{
+ "id": "wfSupport0000001",
+ "name": "Support agent",
+ "nodes": [
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-2ced57f1",
+   "name": "Chat",
+   "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-a954a058",
+   "name": "Ops assistant",
+   "type": "@n8n/n8n-nodes-langchain.agent",
+   "typeVersion": 1.7,
+   "position": [
+    220,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "options": {}
+   },
+   "id": "id-68c2cc7f",
+   "name": "Model",
+   "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+   "typeVersion": 1,
+   "position": [
+    440,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "description": "Runs a maintenance task on the build server",
+    "workflowId": null,
+    "workflowInputs": {
+     "mappingMode": "defineBelow",
+     "value": {
+      "task": "={{ $fromAI('task') }}"
+     }
+    },
+    "source": "parameter",
+    "workflowJson": "{\n  \"name\": \"Notify customer\",\n  \"nodes\": [\n    {\n      \"parameters\": {\n        \"inputSource\": \"passthrough\"\n      },\n      \"id\": \"id-952f3754\",\n      \"name\": \"Start\",\n      \"type\": \"n8n-nodes-base.executeWorkflowTrigger\",\n      \"typeVersion\": 1.1,\n      \"position\": [\n        0,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"sendTo\": \"={{ $json.to }}\",\n        \"subject\": \"Update\",\n        \"message\": \"={{ $json.text }}\"\n      },\n      \"id\": \"id-619a901e\",\n      \"name\": \"Send email\",\n      \"type\": \"n8n-nodes-base.gmail\",\n      \"typeVersion\": 2.1,\n      \"position\": [\n        220,\n        0\n      ],\n      \"credentials\": {\n        \"gmailOAuth2\": {\n          \"id\": \"1\",\n          \"name\": \"Gmail account\"\n        }\n      }\n    }\n  ],\n  \"connections\": {\n    \"Start\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Send email\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"active\": false,\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  }\n}"
+   },
+   "id": "id-f6e78fa5",
+   "name": "Contact customer",
+   "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+   "typeVersion": 1.3,
+   "position": [
+    660,
+    0
+   ]
+  }
+ ],
+ "connections": {
+  "Chat": {
+   "main": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Model": {
+   "ai_languageModel": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "ai_languageModel",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Contact customer": {
+   "ai_tool": [
+    [
+     {
+      "node": "Ops assistant",
+      "type": "ai_tool",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

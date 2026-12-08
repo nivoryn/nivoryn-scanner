@@ -38,21 +38,9 @@ importers:
 
   packages/scanner:
     dependencies:
-      commander:
-        specifier: ^14.0.0
-        version: 14.0.3
-      jsonc-parser:
-        specifier: ^3.3.1
-        version: 3.3.1
-      picocolors:
-        specifier: ^1.1.1
-        version: 1.1.1
       playwright-core:
         specifier: '>=1.40.0'
         version: 1.65.1
-      zod:
-        specifier: ^4.1.0
-        version: 4.6.7
     devDependencies:
       '@nivoryn/report-engine':
         specifier: workspace:*
@@ -63,9 +51,21 @@ importers:
       '@nivoryn/shared':
         specifier: workspace:*
         version: link:../shared
+      commander:
+        specifier: ^14.0.0
+        version: 14.0.3
+      jsonc-parser:
+        specifier: ^3.3.1
+        version: 3.3.1
+      picocolors:
+        specifier: ^1.1.1
+        version: 1.1.1
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(postcss@8.5.34)(typescript@5.9.3)
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
 
   packages/shared:
     dependencies:

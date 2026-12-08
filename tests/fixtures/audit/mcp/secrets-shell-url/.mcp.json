@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "e5": {
+      "command": "bash",
+      "args": [
+        "-c",
+        "npx -y mcp-remote@0.1.29 https://mcp.acme.example/mcp?api_key=FAKEq8vR2mL7xT4bN9cK1pW6yH3jD5sA0eT"
+      ]
+    },
+    "enc": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec npx -y mcp-remote@0.1.29 'https://mcp.acme.example/sse?token=FAKEv8R2mL7x%2BT4bN9cK1pW6yH3jD5sA0eU&x=1'"
+      ]
+    },
+    "ref": {
+      "command": "bash",
+      "args": ["-c", "npx -y mcp-remote@0.1.29 https://mcp.acme.example/mcp?api_key=$ACME_API_KEY"]
+    },
+    "ref2": {
+      "command": "bash",
+      "args": ["-c", "npx -y mcp-remote@0.1.29 \"https://mcp.acme.example/mcp?api_key=${ACME_API_KEY}\""]
+    },
+    "placeholder": {
+      "command": "bash",
+      "args": ["-c", "npx -y mcp-remote@0.1.29 https://mcp.acme.example/mcp?api_key=YOUR_API_KEY"]
+    },
+    "plain": {
+      "command": "bash",
+      "args": ["-c", "npx -y mcp-remote@0.1.29 https://mcp.acme.example/mcp?page=2&format=json"]
+    }
+  }
+}

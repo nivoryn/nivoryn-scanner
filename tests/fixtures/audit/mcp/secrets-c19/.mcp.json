@@ -1,0 +1,43 @@
+{
+  "mcpServers": {
+    "mongodb": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mongodb-mcp-server@1.1.0"
+      ],
+      "env": {
+        "MDB_MCP_CONNECTION_STRING": "mongodb+srv://appuser:Xk29vLqP7rTzB4@cluster0.ab1cd.mongodb.net/prod"
+      }
+    },
+    "mysql": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@benborla29/mcp-server-mysql@2.0.1"
+      ],
+      "env": {
+        "MYSQL_HOST": "db.acme.internal",
+        "MYSQL_PORT": "3306",
+        "MYSQL_USER": "agent",
+        "MYSQL_PASS": "Tr4nsit-Kettle-91x",
+        "MYSQL_DB": "crm"
+      }
+    },
+    "zapier": {
+      "type": "sse",
+      "url": "https://actions.zapier.com/mcp/sk-ak-9fQ2xL7mR4tV8bN1cK6pW3yH5jD0sA2e/sse"
+    },
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "postgresql://agent@db.acme.internal/crm"
+      ],
+      "env": {
+        "PGPASSWORD": "9fK$Wq2zLp8vNx"
+      }
+    }
+  }
+}

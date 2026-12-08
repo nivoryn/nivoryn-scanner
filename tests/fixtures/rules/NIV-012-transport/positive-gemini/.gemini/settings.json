@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "tracker": {
+      "httpUrl": "http://tracker.example.com/mcp"
+    }
+  }
+}

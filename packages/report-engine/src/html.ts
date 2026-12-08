@@ -61,7 +61,7 @@ function findingCard(f: Finding): string {
   <header>
     <div class="f-top">${sevChip(f.severity)}<span class="fid mono">${escapeHtml(f.id)}</span><span class="rid mono">${escapeHtml(f.ruleId)} · ${escapeHtml(f.ruleName)}</span></div>
     <h3>${escapeHtml(f.title)}</h3>
-    <div class="tags"><span class="tag ver-${f.verification}">${VERIFICATION_LABEL[f.verification]}</span><span class="tag">${METHOD_LABEL[f.method]}</span><span class="tag">Confidence: ${f.confidence}</span>${f.server ? `<span class="tag mono">server: ${escapeHtml(f.server)}</span>` : ""}</div>
+    <div class="tags"><span class="tag ver-${f.verification}">${VERIFICATION_LABEL[f.verification]}</span><span class="tag">${METHOD_LABEL[f.method]}</span><span class="tag">Confidence: ${f.confidence}</span>${f.server ? `<span class="tag mono">server: ${escapeHtml(f.server)}</span>` : ""}${[...(f.standards?.cwe ?? []), ...(f.standards?.owasp ?? [])].map((id) => `<span class="tag mono">${escapeHtml(id)}</span>`).join("")}</div>
   </header>
   <div class="f-body">
     <div><h4>What was found</h4><p>${escapeHtml(f.description)}</p></div>
@@ -136,6 +136,7 @@ export function renderHtml(scan: ScanResult, opts: HtmlOptions = {}): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(`NIVORYN ${title} — ${scan.project.name} — ${scan.assessmentId}`)}</title>
 <style>
