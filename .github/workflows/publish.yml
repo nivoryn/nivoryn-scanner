@@ -19,7 +19,9 @@ name: Publish to npm
 # compromised dependency or test cannot mint an npm token. `publish` gets id-token, runs in the
 # `npm-release` environment (add a required reviewer under Settings -> Environments), and runs no
 # repository or dependency code: it only checks the tarball's hash and stages it. The tarball moves
-# between the jobs as a job output, so no extra third-party action is needed.
+# between the jobs as a workflow artifact (GitHub's own upload/download-artifact, pinned by commit);
+# its sha256 travels separately as a job output and is checked before anything is staged. (Until
+# 0.2.0 the tarball itself was a job output; 0.3.0 is too large to pass to a process that way.)
 on:
   workflow_dispatch: {}
 
@@ -30,7 +32,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      tarball: ${{ steps.pack.outputs.tarball }}
       name: ${{ steps.pack.outputs.name }}
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
@@ -51,12 +52,17 @@ jobs:
           pnpm pack
           file=$(ls nivoryn-*.tgz)
           size=$(stat -c %s "$file")
-          if [ "$size" -gt 700000 ]; then echo "::error::$file is $size bytes; too big for a job output"; exit 1; fi
+          if [ "$size" -gt 5000000 ]; then echo "::error::$file is $size bytes; expected under 5 MB"; exit 1; fi
           {
             echo "name=$file"
             echo "sha256=$(sha256sum "$file" | cut -d' ' -f1)"
-            echo "tarball=$(base64 -w0 "$file")"
           } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-tarball
+          path: packages/scanner/nivoryn-*.tgz
+          if-no-files-found: error
+          retention-days: 1
 
   publish:
     needs: build
@@ -70,15 +76,18 @@ jobs:
         with:
           node-version: 22
           registry-url: "https://registry.npmjs.org"
-      - name: Restore and check the tarball
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-tarball
+      - name: Check the tarball
         env:
-          TARBALL: ${{ needs.build.outputs.tarball }}
           NAME: ${{ needs.build.outputs.name }}
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           set -euo pipefail
           case "$NAME" in nivoryn-[0-9]*.tgz) ;; *) echo "::error::unexpected tarball name"; exit 1 ;; esac
-          printf '%s' "$TARBALL" | base64 -d > "$NAME"
+          test -f "$NAME"
+          test "$(ls nivoryn-*.tgz | wc -l)" -eq 1
           echo "$SHA256  $NAME" | sha256sum -c -
           tar -tzf "$NAME" | grep -qx 'package/dist/cli.js'
       - run: npm install -g npm@11.21.3
