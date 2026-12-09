@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.1 (9 December 2026)
+
+Fewer false alarms for literal values under a secret-like name (NIV-011, MEDIUM, and the matching
+`Authorization` header check). Reported in a comment on DEV.
+
+- Placeholders written in another language are no longer reported: Portuguese, Spanish, French,
+  Italian, German, Dutch and Indonesian instructions such as `sua_chave_aqui`, `ganti_dengan_api_key_anda`
+  or `jeton-exemple-factice`, and values in Cyrillic, Arabic, Devanagari, Thai, Japanese, Chinese or
+  Korean script.
+- Fixture and development values are no longer reported: `fixture-token`, `demo_api_key_12345`,
+  `fake`/`mock`/`dummy`/`sample` values, `set-me`, `paste-here`, `not-a-real-key`, `dev-root-token`.
+- The name of a credential class is not a credential: `AZURE_TOKEN_CREDENTIALS=AzureCliCredential`.
+- A value made of one or two repeated characters (`aaaa…`, 64 zeros) is not a credential.
+- Known token formats are still checked first, so a real `ghp_…`, `sk-proj-…` or AWS key that
+  happens to contain one of these words is still reported HIGH. Random-looking values and session IDs
+  under a secret-like name are still reported.
+
+On the 29,088-file public corpus: 53 findings fewer (52 in agent configs, 1 in n8n workflows), each
+checked by hand to be a placeholder; 0 new findings, 0 errors, all 28 frozen regression cases pass,
+and no labelled true positive is lost.
+
 ## 0.3.0 (8 December 2026)
 
 Hardening release after a security audit of the scanner itself (9 lenses, each finding reproduced by

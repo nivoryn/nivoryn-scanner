@@ -110,14 +110,14 @@ This is a **static configuration review**, not a security test or a certificatio
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.3.0
+- uses: nivoryn/nivoryn-scanner@v0.3.1
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Installs `nivoryn@0.3.0` (pinned; set the `version` input to change it) into the runner's temp folder,
+Installs `nivoryn@0.3.1` (pinned; set the `version` input to change it) into the runner's temp folder,
 outside the scanned repository, checks its npm registry signatures and runs it with the inputs above.
 A `.npmrc` or `node_modules` inside the scanned repository is never used, so a pull request cannot
 swap the scanner. A workflow's own `checkout` step must run first. See `action.yml` for every input.
@@ -133,7 +133,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: nivoryn/nivoryn-scanner@v0.3.0
+  - uses: nivoryn/nivoryn-scanner@v0.3.1
     with:
       format: sarif
       output: nivoryn.sarif
@@ -154,7 +154,7 @@ file:
 
 ```bash
 git clone https://github.com/OWNER/REPO.git /tmp/REPO   # a clean checkout of the default branch
-npx nivoryn@0.3.0 scan --path /tmp/REPO --format json -o /tmp/REPO/nivoryn-baseline.json
+npx nivoryn@0.3.1 scan --path /tmp/REPO --format json -o /tmp/REPO/nivoryn-baseline.json
 cp /tmp/REPO/nivoryn-baseline.json . && git add nivoryn-baseline.json
 ```
 
@@ -163,7 +163,7 @@ files such as `.claude/settings.local.json`, and their findings would then pass 
 file is ever committed. (Generating the baseline in a CI job on the default branch works too.)
 
 ```yaml
-- uses: nivoryn/nivoryn-scanner@v0.3.0
+- uses: nivoryn/nivoryn-scanner@v0.3.1
   with:
     fail-on: high
     baseline: nivoryn-baseline.json # relative to the repository root
@@ -194,14 +194,14 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.3.0 scan --path . --fail-on high
+npx nivoryn@0.3.1 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit.
 
 **Scanning a repository you do not trust** (a pull request from a fork, a downloaded project): run
 `npx` from a neutral folder and point `--path` at the repository, for example
-`cd ~ && npx nivoryn@0.3.0 scan --path /path/to/repo`. Running `npx` inside the repository lets
+`cd ~ && npx nivoryn@0.3.1 scan --path /path/to/repo`. Running `npx` inside the repository lets
 its own `.npmrc` and `node_modules` decide which package runs. The scanner itself never runs
 anything it finds. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
 is for pointing at _extra_ files outside the scanned directory (e.g. an n8n export living elsewhere),

@@ -70,9 +70,29 @@ export function isPlaceholderSecret(value: string): boolean {
     isEnvVarName(v) || // an environment-variable name, not a value
     /^(api[_-]?key|token|secret|password|pat|access[_-]?token)$/i.test(v) || // the field's own name
     /^__\w+__$/.test(v) || // a marker such as "__schema_init__"
-    /\s/.test(v) // prose ("add tavily token"), not a credential
+    /\s/.test(v) || // prose ("add tavily token"), not a credential
+    // Placeholders written in another language or script. Generated credentials are ASCII, so
+    // Korean, Japanese, Chinese, Cyrillic, Arabic, Thai or Devanagari text is an instruction, and so
+    // is "sua_openai_api_key_aqui", "ganti_dengan_api_key_anda" or "jeton-exemple-factice".
+    /[\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Thai}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}]/u.test(
+      v,
+    ) ||
+    FOREIGN_PLACEHOLDER_RE.test(v) ||
+    // Fixture and development values: "fixture-token-abc123", "demo_api_key_12345", "dev-root-token",
+    // "sample-not-a-secret", "set-me-before-running", "paste-from-dashboard".
+    DEV_VALUE_RE.test(v) ||
+    // A run of one or two characters ("aaaa…", the Algorand sandbox token) is a default, not a key.
+    new Set(v).size <= 2
   );
 }
+
+/** Placeholder words in other languages, as whole parts of a value joined by "_", "-" or ".". */
+const FOREIGN_PLACEHOLDER_RE =
+  /(?:^|[-_.])(?:aqui|aquí|seu|sua|teu|tua|tu|su|votre|exemple|factice|ganti|dengan|anda|masukkan|disini|reemplaza|reemplazar|reemplace|sustituir|substitua|substituir|inserisci|inserire|tuo|dein|deine|ersetzen|eintragen|jouw|vervang|vervangen)(?=[-_.]|$)/i;
+
+/** Words that mark a value as a test fixture or a development default, as whole parts of the value. */
+const DEV_VALUE_RE =
+  /(?:^|[-_.])(?:fixtures?|demo|sample|dummy|fake|mock)(?=[-_.]|\d*$)|set[-_]?me(?=[-_.]|$)|paste[-_](?:from|here|in)(?=[-_.]|$)|not[-_]a[-_](?:real[-_])?(?:secret|key|token|password)|dev[-_]root[-_]token/i;
 
 /**
  * "GITHUB_PERSONAL_ACCESS_TOKEN", "OAUTH2_CLIENT_SECRET": upper-case words joined by "_". A part that
@@ -210,7 +230,10 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
     v.length >= 12 &&
     !isPlaceholderSecret(v) &&
     !isFilePath(v) &&
-    !/^(true|false|\d+)$/i.test(v)
+    !/^(true|false|\d+)$/i.test(v) &&
+    // The name of a credential class or mechanism ("AzureCliCredential", "DefaultAzureCredential",
+    // "ManagedIdentityCredential"), which says how to sign in, not a secret.
+    !/^[A-Z][A-Za-z]{2,60}(?:Credentials?|Provider|Identity|Auth|Authentication)$/.test(v)
   ) {
     return {
       severity: "MEDIUM",
