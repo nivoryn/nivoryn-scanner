@@ -6,6 +6,8 @@ export interface ReportModel {
   review?: ReviewAnnotations;
   findings: Finding[];
   diagnostics: Finding[];
+  /** Findings accepted as known risks by an ignore file (not counted in `counts`). */
+  accepted: Finding[];
   counts: Record<Severity, number>;
   total: number;
   reviewed: boolean;
@@ -26,7 +28,17 @@ export function buildReportModel(scan: ScanResult, review?: ReviewAnnotations): 
   const findings = all.filter((f) => f.ruleId !== "NIV-000");
   const diagnostics = all.filter((f) => f.ruleId === "NIV-000");
   const { counts, total } = summarize(findings);
-  return { scan, review, findings, diagnostics, counts, total, reviewed: Boolean(review) };
+  const accepted = (scan.accepted ?? []).map((f) => ({ ...f }));
+  return {
+    scan,
+    review,
+    findings,
+    diagnostics,
+    accepted,
+    counts,
+    total,
+    reviewed: Boolean(review),
+  };
 }
 
 export function executiveSummary(model: ReportModel): string[] {
@@ -62,6 +74,12 @@ export function executiveSummary(model: ReportModel): string[] {
       paras.push(
         `The most significant issues relate to: ${top.join("; ")}. These should be addressed before the agent is given access to production systems or client data.`,
       );
+  }
+  if (model.accepted.length > 0) {
+    const n = model.accepted.length;
+    paras.push(
+      `${n} further finding${n === 1 ? " was" : "s were"} accepted as ${n === 1 ? "a known risk" : "known risks"}, each with a recorded reason and expiry date, and ${n === 1 ? "is" : "are"} listed under Accepted risks.`,
+    );
   }
   if (!scan.complete) {
     paras.push(

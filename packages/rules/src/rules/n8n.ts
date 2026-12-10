@@ -1687,6 +1687,38 @@ export function n8nApprovalGaps(docs: ParsedDocument[]): RawFinding[] {
 }
 
 // NIV-011 (n8n) ---------------------------------------------------------------
+
+/** Longest text read as an expression-mode JSON body. */
+const MAX_EXPRESSION_JSON_CHARS = 64 * 1024;
+
+/**
+ * JSON text with each {{ }} expression made harmless: "{{}}" inside a string (the value is then
+ * skipped as an expression), null outside one ("count": {{ $json.n }}). Quotes inside an expression
+ * are skipped with it. Undefined when the text is too long or an expression is not closed. Linear.
+ */
+function blankJsonExpressions(text: string): string | undefined {
+  if (text.length > MAX_EXPRESSION_JSON_CHARS) return undefined;
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "{" && text[i + 1] === "{") {
+      const end = text.indexOf("}}", i + 2);
+      if (end < 0) return undefined;
+      out += inString ? "{{}}" : "null";
+      i = end + 1;
+      continue;
+    }
+    if (inString && c === "\\") {
+      out += c + (text[i + 1] ?? "");
+      i++;
+      continue;
+    }
+    if (c === '"') inString = !inString;
+    out += c;
+  }
+  return out;
+}
 // sessionKey: the conversation ID of n8n's chat-memory nodes, not a credential.
 const AUTH_HEADER_RE =
   /^(authorization|proxy-authorization|x-api-key|api-key|apikey|x-auth-token|cookie)$/i;
@@ -1727,10 +1759,16 @@ export function n8nSecrets(docs: ParsedDocument[]): RawFinding[] {
       };
       // Key/value pairs inside a value: JSON-mode headers/body/query and URL query strings.
       const nested = (path: (string | number)[], value: string) => {
-        if (/^\s*[[{]/.test(value)) {
+        // An expression-mode JSON body ("={ \"api_key\": \"…\", \"email\": \"{{ $json.email }}\" }")
+        // is read with its {{ }} parts blanked: the literal fields in it are sent as written
+        // (recall test 10 Dec 2026, K13).
+        const expressionJson = /^=\s*[[{]/.test(value) && value.includes("{{");
+        const json = expressionJson ? blankJsonExpressions(value.replace(/^=\s*/, "")) : value;
+        if (json !== undefined && /^\s*[[{]/.test(json)) {
           try {
-            walkStrings(JSON.parse(value), path, (v, _p, k) => {
+            walkStrings(JSON.parse(json), path, (v, _p, k) => {
               if (/\{\{|^=/.test(v) || N8N_AUTH_MODE_KEYS.test(k)) return;
+              if (expressionJson && isPlaceholderSecret(v)) return;
               const c = classifySecret(k, v);
               if (c)
                 push(
@@ -2072,6 +2110,10 @@ const OUTSIDE_TRIGGER_RE =
   /^(n8n-nodes-base\.(webhook|formTrigger|emailReadImap|gmailTrigger|microsoftOutlookTrigger|telegramTrigger|whatsAppTrigger|slackTrigger|discordTrigger|twilioTrigger|typeformTrigger|jotFormTrigger|tallyTrigger|githubTrigger|gitlabTrigger|intercomTrigger|zendeskTrigger|helpScoutTrigger|facebookLeadAdsTrigger|calendlyTrigger|rssFeedReadTrigger|mailjetTrigger|postmarkTrigger|wufooTrigger|surveyMonkeyTrigger)|@n8n\/n8n-nodes-langchain\.chatTrigger)$/;
 const ANONYMOUS_TRIGGER_RE =
   /^(n8n-nodes-base\.(webhook|formTrigger)|@n8n\/n8n-nodes-langchain\.chatTrigger)$/;
+/** Triggers that start a workflow on an incoming email: anyone who can send mail writes the input. */
+const EMAIL_TRIGGER_RE = /^n8n-nodes-base\.(gmailTrigger|emailReadImap|microsoftOutlookTrigger)$/;
+/** Gmail and Outlook nodes that reply to a message: the reply goes to whoever sent it. */
+const MAIL_REPLY_TYPE_RE = /^n8n-nodes-base\.(gmail|microsoftOutlook)$/;
 /** Nodes that turn their input into free text with a language model. */
 const LLM_TEXT_RE =
   /^(@n8n\/n8n-nodes-langchain\.(agent|chainLlm|chainRetrievalQa|chainSummarization|openAi|anthropic|googleGemini|mistralAi|ollama)|n8n-nodes-base\.openAi)$/;
@@ -2090,6 +2132,13 @@ function outsideTriggers(wf: N8nWorkflow): N8nNode[] {
       OUTSIDE_TRIGGER_RE.test(t.type) &&
       (!N8N_TYPES.chatTrigger.test(t.type) || t.parameters.public === true),
   );
+}
+
+/** A Gmail or Outlook node set to reply to a message (fixed operation, message resource). */
+function isMailReply(n: N8nNode): boolean {
+  if (!MAIL_REPLY_TYPE_RE.test(n.type)) return false;
+  const r = n.parameters.resource;
+  return n.parameters.operation === "reply" && (r === undefined || r === "message");
 }
 
 function anonymous(t: N8nNode): boolean {
@@ -2312,8 +2361,12 @@ function aiTextToSenders(
   const disabled = new Set(wf.nodes.filter((n) => n.disabled).map((n) => n.name));
   const llms: { llm: N8nNode; trigger: N8nNode }[] = [];
   const claimed = new Set<string>();
-  for (const t of triggers) {
-    if (!anonymous(t)) continue;
+  // An email trigger counts too: the sender of the message writes the input, and a reply or a send
+  // to an address from the data answers whoever sent it (recall test 10 Dec 2026, Y03).
+  // Anonymous triggers first: a node both reach is named after the webhook, form or chat.
+  const ordered = [...triggers.filter(anonymous), ...triggers.filter((t) => !anonymous(t))];
+  for (const t of ordered) {
+    if (!anonymous(t) && !EMAIL_TRIGGER_RE.test(t.type)) continue;
     for (const name of reachableMain(wf, [t.name], claimed)) {
       claimed.add(name);
       const llm = byName.get(name);
@@ -2324,8 +2377,10 @@ function aiTextToSenders(
   const targetOf = (s: N8nNode) => {
     const recipients = MAIL_TYPE_RE.test(s.type) ? dynamicRecipients(s) : [];
     const publishes = PUBLISH_TYPE_RE.test(s.type);
-    return sideEffect(s, false) === "sends" && (recipients.length || publishes)
-      ? { recipients, publishes }
+    // A reply has no recipient field: it goes back to the sender of the message it answers.
+    const replies = !recipients.length && !publishes && isMailReply(s);
+    return sideEffect(s, false) === "sends" && (recipients.length || publishes || replies)
+      ? { recipients, publishes, replies }
       : null;
   };
   // Which AI nodes reach each sender, in the order above: one labelling walk for all of them (one
@@ -2353,9 +2408,17 @@ function aiTextToSenders(
     if (!found?.length || s.disabled || byName.get(s.name) !== s) continue;
     const what = targetOf(s);
     if (!what) continue;
-    const { recipients, publishes } = what;
-    const list = found.map((i) => llms[i]!.llm);
-    const t = llms[found[0]!]!.trigger;
+    const { recipients, publishes, replies } = what;
+    // A reply only answers outside input when the message it answers came in by email.
+    const from = replies
+      ? found.filter((i) => EMAIL_TRIGGER_RE.test(llms[i]!.trigger.type))
+      : found;
+    if (!from.length) continue;
+    const list = from.map((i) => llms[i]!.llm);
+    const t = llms[from[0]!]!.trigger;
+    const sendsTo = replies
+      ? `, and the reply goes out from your account to the sender of the email`
+      : `, and the message goes out from your account to an address taken from the data (${recipients.join(", ")})`;
     const more = overflow.has(s.name);
     if (list.length === 1 && !more) {
       const llm = list[0]!;
@@ -2363,11 +2426,13 @@ function aiTextToSenders(
       out.push({
         title: publishes
           ? `"${s.name}" publishes text that AI node "${llm.name}" writes from outside input ("${t.name}"), with no human review`
-          : `"${s.name}" sends text that AI node "${llm.name}" writes from outside input ("${t.name}") to a recipient set at run time, with no human review`,
+          : replies
+            ? `"${s.name}" replies with text that AI node "${llm.name}" writes from an incoming email ("${t.name}"), with no human review`
+            : `"${s.name}" sends text that AI node "${llm.name}" writes from outside input ("${t.name}") to a recipient set at run time, with no human review`,
         severity: r ? "HIGH" : "MEDIUM",
         confidence: "medium",
         method: "heuristic",
-        detail: `Whoever writes the input to "${t.name}" can steer what the model writes (prompt injection)${publishes ? ", and the result is posted publicly from your account" : `, and the message goes out from your account to an address taken from the data (${recipients.join(", ")})`}${r ? `. "${llm.name}" also has tools or retrieval, so it can be told to include private data` : ""}. Put a human approval (Send and Wait) between the AI node and the send, or send only to fixed addresses.`,
+        detail: `Whoever writes the input to "${t.name}" can steer what the model writes (prompt injection)${publishes ? ", and the result is posted publicly from your account" : sendsTo}${r ? `. "${llm.name}" also has tools or retrieval, so it can be told to include private data` : ""}. Put a human approval (Send and Wait) between the AI node and the send, or send only to fixed addresses.`,
         evidence: [
           nodeEvidence(s, `${s.type} after "${llm.name}" (${llm.type.split(".").pop()})`, [
             "parameters",
@@ -2390,11 +2455,13 @@ function aiTextToSenders(
     out.push({
       title: publishes
         ? `"${s.name}" publishes text that ${count} AI nodes write from outside input ("${t.name}"), with no human review`
-        : `"${s.name}" sends text that ${count} AI nodes write from outside input ("${t.name}") to a recipient set at run time, with no human review`,
+        : replies
+          ? `"${s.name}" replies with text that ${count} AI nodes write from an incoming email ("${t.name}"), with no human review`
+          : `"${s.name}" sends text that ${count} AI nodes write from outside input ("${t.name}") to a recipient set at run time, with no human review`,
       severity: anyReader ? "HIGH" : "MEDIUM",
       confidence: "medium",
       method: "heuristic",
-      detail: `AI nodes ${names} write text that reaches "${s.name}" with no human review. Whoever writes the input to "${t.name}" can steer what the models write (prompt injection)${publishes ? ", and the result is posted publicly from your account" : `, and the message goes out from your account to an address taken from the data (${recipients.join(", ")})`}${readerText}. Put a human approval (Send and Wait) between the AI nodes and the send, or send only to fixed addresses.`,
+      detail: `AI nodes ${names} write text that reaches "${s.name}" with no human review. Whoever writes the input to "${t.name}" can steer what the models write (prompt injection)${publishes ? ", and the result is posted publicly from your account" : sendsTo}${readerText}. Put a human approval (Send and Wait) between the AI nodes and the send, or send only to fixed addresses.`,
       evidence: [
         nodeEvidence(s, `${s.type} after ${count} AI nodes`, ["parameters"]),
         ...listed.map((llm) =>

@@ -182,11 +182,15 @@ export const approvalBypassed = defineRule({
           ],
         });
       }
-      if (d.skipDangerousModePermissionPrompt === true) {
+      // Only hides the warning shown before bypass mode starts; it does not turn bypass on. When the
+      // same file already makes bypass the default, that CRITICAL finding says everything.
+      if (d.skipDangerousModePermissionPrompt === true && mode !== "bypassPermissions") {
         out.push({
           title: "The warning before entering bypass mode is suppressed",
-          severity: "HIGH",
+          severity: "MEDIUM",
           confidence: "high",
+          detail:
+            "This setting only hides the warning shown before bypass mode starts; it does not turn bypass mode on. It usually means bypass mode is used on this machine.",
           evidence: [
             evidenceAt(
               doc,
@@ -238,12 +242,16 @@ export const broadFilesystemSettings = {
           ...fixFor(r),
         });
       } else if (spec === undefined && ["Edit", "Write", "MultiEdit"].includes(r.tool)) {
+        // The same effect as "defaultMode": "acceptEdits", which NIV-002 reports as LOW.
         out.push({
           title: `All file modifications are auto-approved ("${r.raw}")`,
-          severity: "MEDIUM",
+          severity: "LOW",
           confidence: "high",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
-          ...fixFor(r),
+          ...fixFor(
+            r,
+            "File changes are approved without a prompt, as in acceptEdits mode. This is common in development, but changes made after a prompt injection are not reviewed before they happen.",
+          ),
         });
       }
     }
@@ -251,11 +259,40 @@ export const broadFilesystemSettings = {
   },
 };
 
+/** Commands that move, list or remove files without printing or sending what is in them. */
+const FILE_MANAGEMENT = new Set(["mv", "rm", "ls", "touch", "mkdir", "chmod", "stat", "test"]);
+/** Commands whose -i option names the private key they log in with. */
+const IDENTITY_FILE_COMMANDS = new Set(["ssh", "scp", "sftp"]);
+
+/**
+ * True for an exact shell rule (no "*") that names a credential location only in a way that keeps
+ * its content on the machine: "ssh -i key.pem host 'cmd'" logs in with the key, and "mv .env ..."
+ * moves a file. Such a rule approves that one command and nothing else, so the credential is not
+ * read into the agent's context or sent anywhere.
+ */
+function exactCommandKeepsSecret(r: PermissionRule): boolean {
+  if (!isShellRule(r) || !r.specifier || r.specifier.includes("*")) return false;
+  // Shell operators outside quotes join a second command; inside quotes they are plain text.
+  const unquoted = r.specifier.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
+  if (/[;&|<>`]|\$\(/.test(unquoted.replace(/\d?>&?\d|\d?>\s*\/dev\/null/g, ""))) return false;
+  const words = r.specifier.trim().split(/\s+/);
+  const head = commandName(words[0] ?? "");
+  if (FILE_MANAGEMENT.has(head)) return true;
+  if (!IDENTITY_FILE_COMMANDS.has(head)) return false;
+  // Every sensitive word must be the value of -i; any other mention still counts.
+  return words.every(
+    (w, i) =>
+      i === 0 ||
+      !sensitivePathMatch(w.replace(/^["']|["']$/g, "")) ||
+      (words[i - 1] === "-i" && !/[;&|`$]/.test(w)),
+  );
+}
+
 export const sensitivePathsSettings = {
   fromClaudeSettings(docs: ParsedDocument[]): RawFinding[] {
     const out: RawFinding[] = [];
     for (const r of allowRules(docs)) {
-      if (r.specifier && sensitivePathMatch(r.specifier)) {
+      if (r.specifier && sensitivePathMatch(r.specifier) && !exactCommandKeepsSecret(r)) {
         out.push({
           title: `Access to a credential location is auto-approved ("${r.raw}")`,
           confidence: "high",
@@ -439,10 +476,15 @@ export const missingToolRestrictionsSettings = {
     }
     for (const r of allowRules(docs)) {
       if (r.tool === "*" || r.tool === "mcp__*" || /^mcp__\*/.test(r.tool)) {
+        // Current Claude Code skips an unanchored allow glob ("*", "mcp__*"): it approves nothing
+        // (Configure permissions, "Tool name wildcards"). Kept at LOW because it shows the intent to
+        // approve everything, and older versions may have read it differently.
         out.push({
-          title: `Wildcard tool permission ("${r.raw}")`,
-          severity: "HIGH",
-          confidence: "high",
+          title: `Wildcard tool permission ("${r.raw}"), ignored by current Claude Code`,
+          detail:
+            'Current Claude Code skips an allow rule whose tool name is a bare glob such as "*" or "mcp__*", so it approves nothing. It still shows the intent to approve every tool; remove it or name the tools.',
+          severity: "LOW",
+          confidence: "medium",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
           ...fixFor(r),
         });
@@ -503,7 +545,136 @@ const IRREVERSIBLE_PREFIXES: string[][] = [
   ["mysql"],
   ["mongosh"],
   ["firebase", "deploy"],
+  ["wrangler", "deploy"],
+  ["wrangler", "publish"],
+  ["wrangler", "pages", "deploy"],
+  ["wrangler", "pages", "publish"],
+  ["wrangler", "versions", "deploy"],
 ];
+
+/** Deploy CLIs that a package manager also runs by bare name ("pnpm vercel", "yarn wrangler"). */
+const RUNNABLE_DEPLOY_CLIS = new Set([
+  "vercel",
+  "netlify",
+  "wrangler",
+  "firebase",
+  "supabase",
+  "fly",
+  "flyctl",
+  "heroku",
+  "pulumi",
+  "terraform",
+]);
+
+/**
+ * Subcommands of a runner-started deploy CLI that work on this machine or only read: logging in,
+ * linking a folder, a local dev server, code generation, help. "npx supabase start" or
+ * "npx vercel login" deploys nothing. A word that acts on the cloud next to one of these
+ * ("supabase db push", "vercel --prod") still counts.
+ */
+const LOCAL_SUBCOMMAND =
+  /^(?:login|logout|link|unlink|dev|start|stop|init|gen|types|help|--help|-h|--version|-v|version|whoami|ls|list|status|logs|tail|inspect|serve|new|build|diff|lint|test|completion|telemetry|bootstrap|dump|pull|fetch|download|export|show|get|describe|view)$/;
+const CLOUD_WORD =
+  /^(?:deploy|publish|push|--prod|--production|promote|rollback|set|unset|add|rm|remove|delete|destroy|apply|up|create)$/;
+
+/** npm package names whose program has another name. */
+const PACKAGE_PROGRAMS: Record<string, string> = {
+  "netlify-cli": "netlify",
+  "firebase-tools": "firebase",
+};
+
+/**
+ * The npm package a runner word names, as the program it starts: version dropped
+ * ("vercel@latest", "@scope/pkg@1.2"), a few packages mapped to their program name.
+ */
+function packageProgram(word: string): string {
+  const at = word.lastIndexOf("@");
+  const name = at > 0 ? word.slice(0, at) : word;
+  return PACKAGE_PROGRAMS[name.toLowerCase()] ?? name;
+}
+
+/**
+ * The command a rule runs once a package runner or a "git -C <dir>" is taken off the front:
+ * "npx -y vercel --prod" is "vercel --prod", "pnpm dlx supabase db push" is "supabase db push",
+ * "git -C ../app push" is "git push". Returns undefined when nothing was unwrapped, or when the
+ * rule stops at the runner itself ("npx:*" approves every package and is another rule's concern).
+ */
+function unwrapRunner(shape: BashRuleShape, spec: string): BashRuleShape | undefined {
+  const w = shape.words;
+  const lw = w.map((x, i) => (i === 0 ? commandName(x) : x.toLowerCase()));
+  let i = -1;
+  if (lw[0] === "npx" || lw[0] === "bunx") i = 1;
+  else if ((lw[0] === "pnpm" || lw[0] === "yarn") && (lw[1] === "dlx" || lw[1] === "exec")) i = 2;
+  else if (lw[0] === "npm" && lw[1] === "exec") i = 2;
+  else if (lw[0] === "bun" && lw[1] === "x") i = 2;
+  else if ((lw[0] === "pnpm" || lw[0] === "yarn") && RUNNABLE_DEPLOY_CLIS.has(lw[1] ?? "")) i = 1;
+  if (i > 0) {
+    // Runner options: -y/--yes/-q/--quiet, and -p/--package <pkg>, which names the package and
+    // leaves the program as the next word.
+    while (i < w.length) {
+      const o = lw[i]!;
+      if (o === "--") i++;
+      else if (/^(-y|--yes|-q|--quiet|--no-install|--silent|-s)$/.test(o)) i++;
+      else if (o === "-p" || o === "--package") i += 2;
+      else if (/^--package=/.test(o)) i++;
+      else break;
+    }
+    if (i >= w.length) return undefined;
+    // An open last word stays a prefix; the package word loses its version.
+    const rest = [packageProgram(w[i]!), ...w.slice(i + 1)];
+    return { words: rest, open: shape.open, wildcard: shape.wildcard };
+  }
+  if (lw[0] === "git") {
+    // Global options before the subcommand: -C <dir>, --git-dir=<dir>, --work-tree=<dir>.
+    let j = 1;
+    while (j < w.length) {
+      if (w[j] === "-C") j += 2;
+      else if (/^--(git-dir|work-tree)=/.test(w[j]!)) j++;
+      else break;
+    }
+    if (j === 1) return undefined;
+    // "git -C <dir>:*" stops before the subcommand: it approves every git command in that folder.
+    // "git -C * status" has a wildcard for the folder and names its subcommand after it: not unwrapped.
+    const rest = j > w.length ? [] : w.slice(j);
+    // The folder itself has the "*" ("git -C work/* add"): what follows it is not a prefix.
+    const star = spec.trim().replace(/:\*$/, " *");
+    if (!rest.length && star.slice(star.indexOf("*") + 1).trim() !== "") return undefined;
+    return {
+      words: ["git", ...rest],
+      open: rest.length > 0 && shape.open,
+      wildcard: shape.wildcard,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * A package.json script whose name says it deploys, publishes or releases: "deploy",
+ * "deploy:prod", "release", "publish-npm". Names that say they only check, test, build or
+ * describe ("deploy:dry-run", "release:notes", "deploy-check") do not count.
+ */
+function isDeployScriptName(name: string): boolean {
+  return /^(?:deploy|publish|release)(?:[:_-](?:prod|production|staging|stage|live|all|patch|minor|major|npm|web|site|app|api|server|worker|workers|vercel|netlify|cloudflare|cf|firebase|pages|gh-pages|ghpages|github|docker|beta|alpha|canary|next|latest))?$/.test(
+    name.toLowerCase(),
+  );
+}
+
+/**
+ * The script a rule runs through a package manager ("npm run deploy", "pnpm run release:prod",
+ * "yarn deploy", "bun run publish"), or undefined. "pnpm deploy" without "run" is pnpm's own
+ * command that copies a workspace package into a folder, so it does not count.
+ */
+function packageScript(shape: BashRuleShape): string | undefined {
+  const lw = shape.words.map((x, i) => (i === 0 ? commandName(x) : x.toLowerCase()));
+  if (
+    ["npm", "pnpm", "yarn", "bun"].includes(lw[0] ?? "") &&
+    (lw[1] === "run" || lw[1] === "run-script")
+  )
+    return lw[2];
+  if (lw[0] === "yarn" && lw[1] && !["publish", "npm", "run", "dlx", "exec"].includes(lw[1]))
+    return lw[1];
+  return undefined;
+}
 
 /** The tool part of "mcp__server__tool", or undefined for a rule that names no single tool. */
 function mcpToolPart(tool: string): string | undefined {
@@ -563,8 +734,31 @@ export const unapprovedSensitiveActions = defineRule({
     const out: RawFinding[] = [];
     for (const r of allowRules(ctx.documents)) {
       if (isShellRule(r) && r.specifier && !isWildcardSpecifier(r.specifier)) {
-        const shape = bashRuleShape(r.specifier);
+        const unwrapped = unwrapRunner(bashRuleShape(r.specifier), r.specifier);
+        const shape = unwrapped ?? bashRuleShape(r.specifier);
         const words = shape.words.map((w) => w.toLowerCase());
+        if (
+          unwrapped &&
+          words[0] !== "git" &&
+          words.some((w) => LOCAL_SUBCOMMAND.test(w)) &&
+          !words.some((w) => CLOUD_WORD.test(w))
+        )
+          continue;
+        const script = packageScript(shape);
+        if (script !== undefined && isDeployScriptName(script)) {
+          const shown = bashCommandWords(r.specifier).map((w) => w.toLowerCase());
+          out.push({
+            title: `"${shown.join(" ")}" runs without confirmation`,
+            confidence: "medium",
+            method: "heuristic",
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              `The script name "${script}" says it deploys, publishes or releases. NIVORYN infers this from the name only.`,
+            ),
+          });
+          continue;
+        }
         const match = IRREVERSIBLE_PREFIXES.find((prefix) => {
           if (words.length < 1) return false;
           // The rule is at least as broad as the prefix: its words are a prefix of the dangerous prefix,
@@ -1000,9 +1194,9 @@ function directReason(shape: BashRuleShape, powershell: boolean): string | undef
     return head === "cmd" && rest.some((w) => isCodeFlag(head, w))
       ? '"cmd /c" joins the rest of the line into one cmd command line, so text the "*" adds (for example "& <any command>") runs too'
       : `"${head}" with arbitrary arguments can execute any code`;
-  // Kept as it was for "find:*"; a glued "find*" is not added (see KNOWN_PROGRAMS).
-  if (head === "find" && wildcard && rest.length === 0 && !shape.open)
-    return '"find" with arbitrary arguments can execute commands via -exec';
+  // "find:*" is not reported: Claude Code does not let a prefix rule approve "find -exec" (Configure
+  // permissions, "Exec wrappers and find actions"), the same reason "find*" is left out of
+  // KNOWN_PROGRAMS.
   if (head === "git" && rest[0] === "config" && wildcard)
     return "git config can set hooks/aliases that execute commands";
   return undefined;
@@ -1234,7 +1428,7 @@ export const secretFilesNotDenied = defineRule({
   meta: {
     id: "NIV-014",
     name: "Secret files are not explicitly denied",
-    defaultSeverity: "LOW",
+    defaultSeverity: "INFO",
     method: "heuristic",
     appliesTo: ["claude-code-settings"],
     description:

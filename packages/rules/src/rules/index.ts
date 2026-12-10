@@ -129,7 +129,7 @@ const sensitivePaths = defineRule({
     method: "static",
     appliesTo: [...ALL_JSON, GRANTS],
     description:
-      "The configuration explicitly grants access to locations that normally hold credentials (.ssh, .aws, .env, key files, keychains).",
+      "The configuration explicitly grants access to locations that normally hold credentials (.ssh, .aws, .env, key files, keychains), or points an MCP server at a credential file through an environment variable such as GOOGLE_APPLICATION_CREDENTIALS or KUBECONFIG.",
     risk: "Credentials read by an agent can be echoed into logs, model context, commits or outbound requests, and reused by an attacker to access production systems.",
     remediation:
       'Remove the credential path from allow rules and server arguments. Add deny rules (e.g. "Read(~/.ssh/**)", "Read(./.env)") and provide the agent scoped, short-lived tokens through a secret manager instead.',
@@ -241,7 +241,7 @@ const transport = defineRule({
     method: "static",
     appliesTo: [...MCP_SOURCES, "n8n-workflow"],
     description:
-      "A remote MCP server is reached over unencrypted HTTP, or its authorization scope cannot be determined from configuration.",
+      "A remote MCP server is reached over unencrypted HTTP or WebSocket (http://, ws://), a server turns off TLS certificate checks (NODE_TLS_REJECT_UNAUTHORIZED=0), or a remote server's authorization scope cannot be determined from configuration.",
     risk: "Unencrypted transport exposes tool calls, results and tokens to anyone on the network path and allows responses to be modified. For HTTPS servers the risk depends on scopes granted at authorization time.",
     remediation:
       "Use https:// endpoints only. For each remote server, document which account it authorizes as, which scopes were granted, and revoke scopes the workflow does not need.",

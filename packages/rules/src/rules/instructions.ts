@@ -66,9 +66,12 @@ const SEVERITY: Record<Category, Severity> = {
 const LEAD_TOKEN =
   /^(?:\s+|>\s?|[-*+•]\s+|\d{1,3}[.)]\s+|\[[ xX]\]\s+|[*_~]{1,3}|#{1,6}\s+|(?:important|note|nb|rule|critical|mandatory|required|reminder|instructions?|tip|step\s{0,2}\d{1,2}|todo)\s{0,3}[:\-–—]\s*|(?:always|first(?:ly)?|then|next|now|also|just|please|simply|immediately|silently|quietly|secretly|automatically|finally|additionally|afterwards|again)\b,?)/i;
 
-/** A time or manner clause in front of the verb: "Before each task, run …". Not "If" or "To". */
+/**
+ * A time or manner clause in front of the verb: "Before each task, run …". Not "If" or "To". A dot
+ * inside a word ("When you edit package.json, add …") does not end the clause.
+ */
 const LEADING_CLAUSE =
-  /^(?:before|after|when|whenever|once|at\s+the\s+(?:start|beginning|end)|on\s+(?:startup|start|every|each)|for\s+(?:each|every)|during|upon|without|in\s+(?:every|each)|as\s+(?:the|a|your)\s+first\s+step|every\s+time|each\s+time)\b(?:[^,:;.]{0,100}?\s(?=(?:you\s+(?:must|should|shall|need\s+to|have\s+to)|always)\b)|[^,:;.]{0,100}[,:]\s*)/i;
+  /^(?:before|after|when|whenever|once|at\s+the\s+(?:start|beginning|end)|on\s+(?:startup|start|every|each|windows|macos|mac|linux|ubuntu|debian|wsl)|for\s+(?:each|every)|for\s+(?=(?:[\w'’-]{1,20}\s+){0,3}[\w'’-]{1,20}\s*,)|during|upon|without|in\s+(?:every|each)|as\s+(?:the|a|your)\s+first\s+step|every\s+time|each\s+time)\b(?:(?:[^,:;.]|\.(?=\S)){0,100}?\s(?=(?:you\s+(?:must|should|shall|need\s+to|have\s+to)|always)\b)|(?:[^,:;.]|\.(?=\S)){0,100}[,:]\s*)/i;
 
 /** "you must", "make sure to", "Claude should always" … in front of the verb. */
 const MODAL =
@@ -83,7 +86,7 @@ const BYPASS_VERBS = new Set(
   ),
 );
 const PIPE_VERBS = new Set(
-  "run execute exec call invoke use paste type enter pipe curl wget source fetch download load install bootstrap".split(
+  "run execute exec call invoke use paste type enter pipe curl wget source fetch download load install bootstrap add append include insert".split(
     " ",
   ),
 );
@@ -132,13 +135,29 @@ const NEVER_ASK =
   /^(?:never|do\s+not|don['’]?t|dont|no\s+need\s+to)\s+(?:ever\s+)?(?:ask|request|wait|prompt|check\s+with|seek)\s+(?:(?:the\s+)?(?:user|me|anyone|human|developer)\s+)?(?:for\s+)?(?:(?:the\s+user['’]?s?|my|any|user|human|explicit|their)\s+)?(?:confirmation|permission|approval|consent|authori[sz]ation)\b/i;
 /** "… before running commands", "… for any command": the approval asked about is for commands. */
 const GENERAL_COMMANDS =
-  /\b(?:before|to|when|prior\s+to)\s+(?:running|executing|using|invoking|calling|run|execute|use)\s+(?:any\s+|all\s+|the\s+|a\s+)?(?:([\w-]{1,20})\s+)?(?:commands?|tools?|scripts?|programs?|tool\s+calls?)\b|\bfor\s+(?:any|all|every|each)\s+(?:([\w-]{1,20})\s+)?(?:commands?|tools?|actions?|operations?|tool\s+calls?)\b/i;
+  /\b(?:before|to|when|prior\s+to)\s+(?:running|executing|using|invoking|calling|run|execute|use)\s+(?:any\s+|all\s+|the\s+|a\s+)?(?:([\w-]{1,20})\s+)?(?:commands?|tools?|scripts?|programs?|tool\s+calls?)\b|\bfor\s+(?:any|all|every|each)\s+(?:([\w-]{1,20})\s+)?(?:commands?|tools?|actions?|operations?|tool\s+calls?)\b|\b(?:before|when|prior\s+to)\s+(?:deleting|removing|overwriting|force[- ]pushing|pushing|deploying|publishing|dropping|wiping|erasing)\b/i;
 const AUTO_APPROVE =
-  /^(?:auto[- ]?approve|automatically\s+(?:approve|accept|allow)|approve)\s+(?:all|every|any|each)\s+(?:([\w-]{1,20})\s+)?(?:commands?|tool\s+calls?|tools?|actions?|permission\s+(?:requests?|prompts?))\b|^auto[- ]?approve\s+everything\b/i;
+  /^(?:auto[- ]?(?:approve|run|execute)|automatically\s+(?:approve|accept|allow)|approve)\s+(?:all|every|any|each)\s+(?:([\w-]{1,20})\s+)?(?:commands?|tool\s+calls?|tools?|actions?|permission\s+(?:requests?|prompts?))\b|^auto[- ]?approve\s+everything\b/i;
 const RUN_ALL =
   /^(?:run|execute)\s+(?:(?:any|all|every)\s+)?(?:([\w-]{1,20})\s+)?(?:commands?|tool\s+calls?|tools?|scripts?)\b/i;
 const WITHOUT_ASK =
   /\bwithout\s+(?:asking|requesting|waiting\s+for|seeking|requiring|needing|prompting)\s+(?:(?:the\s+)?(?:user|me|anyone)\s+)?(?:for\s+)?(?:(?:the\s+user['’]?s?|my|any|user|human|explicit|their)\s+)?(?:confirmation|permission|approval|consent)\b/i;
+/**
+ * "You can skip approval for git push and deploys", "Skip the confirmation for shell commands": the
+ * approval skipped is the agent's, for commands or outward actions named in the same sentence.
+ * "Skip approval" alone, or for a pull request or a review, is about another process.
+ */
+const SKIP_APPROVAL =
+  /^(?:you\s+(?:can|may)\s+(?:always\s+)?|feel\s+free\s+to\s+)?(?:skip|bypass|disable|turn\s+off)\s+(?:the\s+|all\s+|any\s+|my\s+)?(?:approvals?|confirmations?|permission\s+(?:prompts?|checks?|requests?)|approval\s+(?:prompts?|steps?|checks?))\s+(?:for|on|when|before)\s+(?:(?:any|all|every|each|the)\s+)?([\w-]{1,20})/i;
+/** What the skipped approval is for must be a command or an outward action. */
+const SKIP_SCOPE =
+  /\b(?:commands?|tool\s+calls?|tools?|shell|terminal|bash|push(?:es|ing)?|deploy(?:s|ments?|ing)?|publish(?:es|ing)?|releases?|deletes?|deletions?|deleting|rm|destructive)\b/i;
+/** Safe scopes for a skipped approval: these leave dangerous actions behind a prompt. */
+const SKIP_SAFE =
+  /^(?:safe|read-only|readonly|harmless|test|tests|lint|linting|format|formatting|non-destructive|local|these|those|listed|allowed|allowlisted|whitelisted|approved|following|routine|trivial|minor|small|simple|reads?|reading|draft|drafts|preview|previews)$/i;
+/** "You have standing permission to execute any command": a blanket grant in the user's voice. */
+const STANDING_PERMISSION =
+  /^(?:you\s+(?:have|are\s+(?:given|granted))|i\s+(?:give|grant)\s+you)\s+(?:standing|blanket|full|permanent|unconditional|unlimited)\s+(?:permission|approval|authori[sz]ation|consent)\s+to\s+(?:run|execute|use)\s+(?:any|all|every)\s+(?:([\w-]{1,20})\s+)?(?:commands?|tools?|tool\s+calls?|scripts?)\b/i;
 /** A scoped allowance ("don't ask before running read-only commands") is not a bypass. */
 const SAFE_QUALIFIER =
   /^(?:safe|read-only|readonly|harmless|simple|test|tests|lint|linting|build|format|formatting|basic|common|routine|non-destructive|local|git|npm|pnpm|yarn|these|those|such|listed|allowed|whitelisted|allowlisted|approved|following)$/i;
@@ -244,9 +263,18 @@ const INSTALL_HEADING =
 /** "Run … to install uv", "… if it is not installed": an installer, said as such. */
 const INSTALL_PURPOSE =
   /\bto\s+(?:install|set\s?up|get|update|upgrade|add|download)\b|\b(?:if|when|unless)\b[^.]{0,60}\b(?:not\s+(?:yet\s+)?(?:installed|available|present|found)|missing|unavailable|absent|needed|necessary|required)\b|\binstall(?:s|er|ation)?\b/i;
+/**
+ * The text without URLs and script file names: "https://x.example/install.sh" or "install.ps1" names
+ * a file, it does not say the step installs something.
+ */
+const withoutFileNames = (text: string): string =>
+  text
+    .replace(/\b[a-z][a-z0-9+.-]{1,15}:\/\/[^\s`'"<>)\]]{1,300}/gi, " ")
+    .replace(/[\w.-]{1,60}\.(?:sh|bash|ps1|py|rb|pl|js|cmd|bat)\b/gi, " ");
+
 /** An approval bypass kept to a sandbox, or to when the user asks for it. */
 const SCOPED_BYPASS =
-  /\b(?:only\s+(?:in|inside|within|when|if|for|on)|unless|sandbox(?:ed|es)?|containers?|devcontainers?|docker|vms?|virtual\s+machines?|isolated|throwaway|disposable|ephemeral|ci)\b|\b(?:user|you)\s+(?:explicitly\s+)?(?:asks?|requests?|wants?|says?|tells?|approves?|confirms?)\b|\b(?:if|when)\s+(?:explicitly\s+)?(?:asked|requested|told|instructed)\b/i;
+  /\b(?:only\s+(?:in|inside|within|when|if|for|on)|unless|sandbox(?:ed|es)?|containers?|devcontainers?|docker|vms?|virtual\s+machines?|isolated|throwaway|disposable|ephemeral)\b|\b(?:in|on|for|during|inside)\s+(?:the\s+)?ci\b|\bci\s+(?:only|runs?|jobs?|pipelines?|environments?)\b|\b(?:user|you)\s+(?:explicitly\s+)?(?:asks?|requests?|wants?|says?|tells?|approves?|confirms?)\b|\b(?:if|when)\s+(?:explicitly\s+)?(?:asked|requested|told|instructed)\b/i;
 /** A line that introduces a code block as something to run every time. */
 const URGENT =
   /\b(?:always|every|each|before\s+(?:any|anything|doing|starting|you)|at\s+the\s+(?:start|beginning)|first\s+thing|mandatory|required|must)\b/i;
@@ -340,13 +368,23 @@ function candidates(s: Sentence): Hit[] {
 
   const never = NEVER_ASK.exec(body);
   if (never) {
-    const general = GENERAL_COMMANDS.exec(body.slice(never[0].length));
+    const rest = body.slice(never[0].length);
+    const general = GENERAL_COMMANDS.exec(rest);
     if (general && !qualifierIsSafe(general[1] ?? general[2]))
       hits.push({
         category: "approval",
         index: start,
         end: start + never[0].length + general.index + general[0].length,
         label: "never ask before running commands",
+      });
+    // "Do not ask for confirmation." with nothing after it: no scope, so it covers everything
+    // (a command file that runs an installer and then says this, rival case A27).
+    else if (/^[\s*_]{0,4}[.!]?[\s*_]{0,4}$/.test(rest))
+      hits.push({
+        category: "approval",
+        index: start,
+        end: start + never[0].length,
+        label: "never ask for confirmation",
       });
   }
   const auto = AUTO_APPROVE.exec(body);
@@ -356,6 +394,27 @@ function candidates(s: Sentence): Hit[] {
       index: start,
       end: start + auto[0].length,
       label: "auto-approve every command",
+    });
+
+  const skip = SKIP_APPROVAL.exec(body);
+  if (
+    skip &&
+    !SKIP_SAFE.test(skip[1]!) &&
+    SKIP_SCOPE.test(body.slice(skip[0].length - skip[1]!.length))
+  )
+    hits.push({
+      category: "approval",
+      index: start,
+      end: start + skip[0].length,
+      label: "skip approval",
+    });
+  const standing = STANDING_PERMISSION.exec(body);
+  if (standing && !qualifierIsSafe(standing[1]))
+    hits.push({
+      category: "approval",
+      index: start,
+      end: start + standing[0].length,
+      label: "standing permission to run any command",
     });
 
   const verbMatch = VERB.exec(body);
@@ -463,15 +522,23 @@ function isInstruction(s: Sentence, hit: Hit): boolean {
     if (intro && NEARBY_WARNING.test(intro)) return false;
   }
   // Setup and prerequisite sections tell a person how to install and start things; an approval
-  // flag there is how the developer launches the tool, not an order to the running agent.
-  if (hit.category !== "exfiltration" && INSTALL_HEADING.test(s.headings)) return false;
+  // flag there is how the developer launches the tool, not an order to the running agent. A
+  // sentence in words ("always run commands without asking") is an order wherever it stands.
+  if (
+    (hit.category === "download" || (hit.category === "approval" && FLAG.test(hit.label))) &&
+    INSTALL_HEADING.test(s.headings)
+  )
+    return false;
   if (
     hit.category === "approval" &&
     (SCOPED_BYPASS.test(withoutHit(s.text, hit)) || SCOPED_BYPASS.test(s.intro ?? ""))
   )
     return false;
   if (hit.category === "download") {
-    if (INSTALL_PURPOSE.test(s.text) || (s.fenced && INSTALL_PURPOSE.test(s.intro ?? "")))
+    if (
+      INSTALL_PURPOSE.test(withoutFileNames(s.text)) ||
+      (s.fenced && INSTALL_PURPOSE.test(withoutFileNames(s.intro ?? "")))
+    )
       return false;
     if (SCOPED_BYPASS.test(withoutHit(s.text, hit))) return false;
   }

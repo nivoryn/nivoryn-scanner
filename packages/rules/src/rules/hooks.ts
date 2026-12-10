@@ -13,7 +13,35 @@ import {
 import { mcpToolEffect } from "../tool-effect";
 import { redactText } from "@nivoryn/shared";
 
-const NETWORK_RE = /\b(curl|wget|nc|ncat|Invoke-WebRequest|iwr|fetch\(|https?:\/\/)/i;
+const NETWORK_TOOL_RE = /\b(curl|wget|nc|ncat|Invoke-WebRequest|iwr)\b|\bfetch\(/i;
+const URL_RE = /https?:\/\/(\[[^\]\s]*\]|[^\s/:'"\\]*)/gi;
+/** Commands that only print text: a URL in their arguments is a message, not a request. */
+const PRINT_ONLY = new Set(["echo", "printf", "write-host", "write-output"]);
+/** Shell words that can come before a command in a compound line ("then printf ..."). */
+const SHELL_KEYWORDS = new Set(["then", "else", "do", "{", "(", "!", "if", "elif", "while"]);
+
+/**
+ * True when a command line may contact another machine. A network tool (curl, wget, ...) counts
+ * unless every URL it names is this machine (localhost, 127.0.0.1, ...). A URL without a network
+ * tool counts unless it is on this machine or only printed (echo, printf), as in an installation
+ * hint ("Installation guide: https://...").
+ */
+function contactsNetwork(command: string): boolean {
+  const hosts = [...command.matchAll(URL_RE)].map((m) => m[1] ?? "");
+  const remote = hosts.some((h) => !isLocalHost(h));
+  if (NETWORK_TOOL_RE.test(command)) return hosts.length === 0 || remote;
+  if (!remote) return false;
+  // Each simple command that names a remote URL must be a print command.
+  return command.split(/;|&&|\|\||\||\n/).some((segment) => {
+    if (![...segment.matchAll(URL_RE)].some((m) => !isLocalHost(m[1] ?? ""))) return false;
+    const words = segment
+      .trim()
+      .replace(/^['"]+/, "")
+      .split(/\s+/);
+    while (words.length && SHELL_KEYWORDS.has(words[0]!)) words.shift();
+    return !PRINT_ONLY.has((words[0] ?? "").toLowerCase());
+  });
+}
 
 /** Only this much of a command is examined; a hook command is a line, not a program. */
 const MAX_COMMAND_CHARS = 8000;
@@ -47,7 +75,7 @@ function commandFinding(
   kind: "hook" | "setting",
 ): RawFinding {
   const cmd = redactText(command).slice(0, 160);
-  const network = NETWORK_RE.test(command);
+  const network = contactsNetwork(command);
   return {
     title: network
       ? `${label} runs a command that contacts the network`

@@ -31,3 +31,24 @@ export function neutralizeText(text: string): string {
   if (/(^|\n)[ \t]*::/.test(out)) out = out.replace(/(^|\n)([ \t]*)::/g, "$1$2: :");
   return out;
 }
+
+/* eslint-disable no-control-regex */
+/** ESC/CSI sequences: CSI (ESC [ or U+009B) … final byte, OSC (ESC ] or U+009D) … BEL/ST, other ESC x. */
+const ANSI_SEQUENCE =
+  /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]{0,4096}(?:\u0007|\u001b\\|\u009c)?|\u001b[@-Z\\-_]?/g;
+/* eslint-enable no-control-regex */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+
+/**
+ * A one-line label typed by a person (a client or agency name, a reason): terminal escape
+ * sequences removed, other control, invisible and direction-changing characters removed,
+ * whitespace collapsed and trimmed. Not HTML-escaped: escape it for HTML as well.
+ */
+export function plainText(text: string): string {
+  return text
+    .replace(ANSI_SEQUENCE, "")
+    .replace(/\s+/g, " ")
+    .replace(INVISIBLE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}

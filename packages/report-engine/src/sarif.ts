@@ -105,6 +105,21 @@ function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
         },
       },
     ],
+    // SARIF 2.1.0 (3.27.23): an accepted risk is a suppressed result, with the reason as the
+    // justification. "external": the decision is kept outside the source file (.nivoryn-ignore.json).
+    ...(f.acceptance
+      ? {
+          suppressions: [
+            {
+              kind: "external",
+              status: "accepted",
+              justification: sarifText(
+                `${f.acceptance.reason} (expires ${f.acceptance.expires}${f.acceptance.acceptedBy ? `, accepted by ${f.acceptance.acceptedBy}` : ""})`,
+              ),
+            },
+          ],
+        }
+      : {}),
     partialFingerprints: {
       "nivoryn/v1": findingFingerprint(f),
     },
@@ -119,7 +134,9 @@ function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
 
 export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
   const ruleIndex = new Map(rules.map((r, i) => [r.id, i]));
-  const findings = scan.findings.filter((f) => f.ruleId !== "NIV-000");
+  const findings = [...scan.findings, ...(scan.accepted ?? [])].filter(
+    (f) => f.ruleId !== "NIV-000",
+  );
   const inProject = findings.filter(
     (f) => ruleIndex.has(f.ruleId) && f.evidence.some((e) => isProjectPath(e.file)),
   );
@@ -136,6 +153,8 @@ export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
       },
     });
   }
+  for (const w of scan.ignore?.warnings ?? [])
+    notifications.push({ level: "warning", message: { text: sarifText(`Ignore file: ${w}`) } });
   if (outside > 0) {
     notifications.push({
       level: "note",

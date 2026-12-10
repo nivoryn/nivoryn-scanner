@@ -73,6 +73,27 @@ function findingCard(f: Finding): string {
 </article>`;
 }
 
+/** Accepted risks (from an ignore file): who accepted what, why, and until when. Empty without one. */
+export function acceptedSection(model: ReportModel): string {
+  const { accepted } = model;
+  const ignore = model.scan.ignore;
+  if (!accepted.length && !ignore) return "";
+  const rows = accepted
+    .map((f) => {
+      const a = f.acceptance;
+      const e = f.evidence[0];
+      return `<tr><td class="mono">${escapeHtml(f.id)}</td><td>${sevChip(f.severity)}</td><td>${escapeHtml(f.title)}<div class="small mono">${escapeHtml(f.ruleId)}${e ? ` · ${escapeHtml(e.file)}${e.line ? `:${e.line}` : ""}` : ""}</div></td><td>${escapeHtml(a?.reason ?? "")}</td><td class="nw">${escapeHtml(a?.expires ?? "")}</td><td>${escapeHtml(a?.acceptedBy ?? "—")}</td></tr>`;
+    })
+    .join("");
+  const warnings = (ignore?.warnings ?? []).map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+  return `<section id="accepted">
+    <h2>Accepted risks</h2>
+    <p>Findings a person accepted as known risks, with the reason they gave and the date the acceptance ends. They are not counted above. After the expiry date they are reported as findings again.</p>
+    ${accepted.length ? `<table><thead><tr><th>ID</th><th>Severity</th><th>Finding</th><th>Reason</th><th>Expires</th><th>Accepted by</th></tr></thead><tbody>${rows}</tbody></table>` : "<p>No finding is currently accepted.</p>"}
+    ${warnings ? `<ul class="small" style="margin-top:10px">${warnings}</ul>` : ""}
+  </section>`;
+}
+
 const SOURCE_STATUS_LABEL = {
   parsed: "Evaluated",
   parse_error: "Not evaluated — invalid",
@@ -250,6 +271,8 @@ footer.doc{border-top:1px solid var(--line);margin-top:36px;padding:18px 0 40px;
   </section>
 
   ${findings.length ? `<section id="findings"><h2>Findings in detail</h2>${findings.map(findingCard).join("")}</section>` : ""}
+
+  ${acceptedSection(model)}
 
   ${extraRecs ? `<section id="recommendations"><h2>Additional recommendations</h2><p class="small">Unverified recommendations from the reviewer, not tied to an automated detection.</p><ul>${extraRecs}</ul></section>` : ""}
 

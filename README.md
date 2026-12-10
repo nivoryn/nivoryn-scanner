@@ -35,6 +35,9 @@ nivoryn scan --file path/to/workflow.json  # also scan an n8n export outside the
 nivoryn rules                      # list every rule and the files it inspects
 nivoryn rules --json
 nivoryn report --scan scan.json --format html -o report.html  # re-render a saved scan
+nivoryn report --scan scan.json --client "Acme Ltd" --prepared-by "Your Agency" -o acme.html
+nivoryn ignore add NIV-006 --file .mcp.json --reason "..." --expires 2027-03-31
+nivoryn explain NIV-010            # what a rule finds and how to fix it
 nivoryn version
 ```
 
@@ -84,7 +87,7 @@ followed, and files larger than 5 MB are not read.
 | NIV-011 | Potentially exposed secrets                            | HIGH             | static        |
 | NIV-012 | Insecure remote transport and unverified authorization | HIGH             | static        |
 | NIV-013 | Automatic hook commands                                | INFO             | manual review |
-| NIV-014 | Secret files are not explicitly denied                 | LOW              | heuristic     |
+| NIV-014 | Secret files are not explicitly denied                 | INFO             | heuristic     |
 | NIV-015 | n8n command and code execution                         | HIGH             | static        |
 | NIV-016 | n8n unauthenticated trigger                            | MEDIUM           | static        |
 | NIV-017 | n8n agent tools with side effects                      | MEDIUM           | heuristic     |
@@ -106,18 +109,59 @@ This is a **static configuration review**, not a security test or a certificatio
 - It does not see network egress controls enforced outside the configuration (proxies, firewalls, sandboxes).
 - A clean result means none of the specific patterns this scanner checks were found in the files it could read — it is not a statement that the agent is secure. Every report lists exactly what was and was not checked under "Scope" / "Not checked".
 
+## Accepted risks
+
+A finding you know about and accept for now goes in `.nivoryn-ignore.json` at the scanned
+directory (or `--ignore-file <path>`; `--no-ignore-file` skips it), by rule and file glob or by
+fingerprint, with a required reason and expiry date:
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "rule": "NIV-006",
+      "file": ".mcp.json",
+      "reason": "Version is pinned by the container image; tracked in OPS-142",
+      "expires": "2027-03-31"
+    }
+  ]
+}
+```
+
+Accepted findings are listed separately with their reason and expiry, are not counted in the
+summary and do not fail `--fail-on`. Expired entries accept nothing and show as warnings. A missing
+reason or expiry stops the scan with exit code 2. `nivoryn ignore add` writes an entry for you.
+
+## Client report for agencies
+
+`nivoryn report --scan scan.json --client "Acme Ltd" --prepared-by "Your Agency" -o acme.html` (or
+`--format pdf`) writes a hand-over report for a client: cover, a short summary in plain words,
+findings by severity with how to fix each one, accepted risks, and what was and was not checked.
+NIVORYN appears only in a footer line.
+
+## For teams
+
+`nivoryn scan --owner ana@acme.com --device ana-mbp --team payments` (or `NIVORYN_OWNER`,
+`NIVORYN_DEVICE`, `NIVORYN_TEAM`) adds a `context` block to the JSON result: the labels, the repo
+remote without credentials, and the scan time. Every JSON result also has an `inventory` block (MCP
+servers, permission modes, hooks, skills, n8n workflows; names and counts only, never values).
+
+NIVORYN Team (merge many results into one org record, org policy, drift, audit evidence) is a
+separate product in a pilot and is not on npm. See https://getnivoryn.com/team.
+
 ## Use as a GitHub Action
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: nivoryn/nivoryn-scanner@v0.3.1
+- uses: nivoryn/nivoryn-scanner@v0.4.0
   with:
     path: . # directory to scan, default "."
     fail-on: high # critical | high | medium | low, default "high"; empty = never fail the build
     format: terminal # terminal | json | html | pdf, default "terminal"
 ```
 
-Installs `nivoryn@0.3.1` (pinned; set the `version` input to change it) into the runner's temp folder,
+Installs `nivoryn@0.4.0` (pinned; set the `version` input to change it) into the runner's temp folder,
 outside the scanned repository, checks its npm registry signatures and runs it with the inputs above.
 A `.npmrc` or `node_modules` inside the scanned repository is never used, so a pull request cannot
 swap the scanner. A workflow's own `checkout` step must run first. See `action.yml` for every input.
@@ -133,7 +177,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v4
-  - uses: nivoryn/nivoryn-scanner@v0.3.1
+  - uses: nivoryn/nivoryn-scanner@v0.4.0
     with:
       format: sarif
       output: nivoryn.sarif
@@ -154,7 +198,7 @@ file:
 
 ```bash
 git clone https://github.com/OWNER/REPO.git /tmp/REPO   # a clean checkout of the default branch
-npx nivoryn@0.3.1 scan --path /tmp/REPO --format json -o /tmp/REPO/nivoryn-baseline.json
+npx nivoryn@0.4.0 scan --path /tmp/REPO --format json -o /tmp/REPO/nivoryn-baseline.json
 cp /tmp/REPO/nivoryn-baseline.json . && git add nivoryn-baseline.json
 ```
 
@@ -163,7 +207,7 @@ files such as `.claude/settings.local.json`, and their findings would then pass 
 file is ever committed. (Generating the baseline in a CI job on the default branch works too.)
 
 ```yaml
-- uses: nivoryn/nivoryn-scanner@v0.3.1
+- uses: nivoryn/nivoryn-scanner@v0.4.0
   with:
     fail-on: high
     baseline: nivoryn-baseline.json # relative to the repository root
@@ -194,14 +238,14 @@ as a local hook) in a repo that has an MCP config or n8n workflows checked in:
 
 ```bash
 #!/bin/sh
-npx nivoryn@0.3.1 scan --path . --fail-on high
+npx nivoryn@0.4.0 scan --path . --fail-on high
 ```
 
 A non-zero exit blocks the commit.
 
 **Scanning a repository you do not trust** (a pull request from a fork, a downloaded project): run
 `npx` from a neutral folder and point `--path` at the repository, for example
-`cd ~ && npx nivoryn@0.3.1 scan --path /path/to/repo`. Running `npx` inside the repository lets
+`cd ~ && npx nivoryn@0.4.0 scan --path /path/to/repo`. Running `npx` inside the repository lets
 its own `.npmrc` and `node_modules` decide which package runs. The scanner itself never runs
 anything it finds. Use `--path <dir>`, not `--file`, to scan a config in place — `--file`
 is for pointing at _extra_ files outside the scanned directory (e.g. an n8n export living elsewhere),

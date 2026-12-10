@@ -121,6 +121,36 @@ export interface Finding {
   baselineState?: BaselineState;
   /** The rule's CWE and OWASP labels (absent for NIV-000 diagnostics and in reports before 0.4.0). */
   standards?: RuleStandards;
+  /** Set only on findings in `ScanResult.accepted`: the ignore-file entry that accepted the risk. */
+  acceptance?: RiskAcceptance;
+}
+
+/**
+ * Why a finding was accepted as a known risk, from an entry of `.nivoryn-ignore.json`. Reason and
+ * name are redacted when the ignore file is read, like any other text from a scanned file.
+ */
+export interface RiskAcceptance {
+  reason: string;
+  /** Last day (YYYY-MM-DD, UTC) on which the acceptance applies. */
+  expires: string;
+  acceptedBy?: string;
+  /** 0-based index of the entry in the ignore file's `entries`. */
+  entry: number;
+}
+
+/** Summary of the ignore file applied to a scan (`.nivoryn-ignore.json` or `--ignore-file`). */
+export interface IgnoreSummary {
+  /** The ignore file, as given on the command line or relative to the scan root. */
+  path: string;
+  entries: number;
+  /** Findings moved to `ScanResult.accepted`. */
+  accepted: number;
+  /** Entries past their expiry date; they accept nothing. */
+  expired: number;
+  /** Unexpired entries that matched no finding. */
+  stale: number;
+  /** Expired, stale and far-future entries, in words. Never contains a reason or a path glob. */
+  warnings: string[];
 }
 
 /**
@@ -193,6 +223,106 @@ export interface ScanResult {
   limitations: string[];
   /** Present only when the scan was compared with a baseline (`nivoryn scan --baseline`). */
   baseline?: BaselineSummary;
+  /**
+   * Findings accepted as known risks by an ignore file, each with its `acceptance`. They are not in
+   * `findings`, `summary` or the --fail-on count. Present only when an ignore file was applied.
+   */
+  accepted?: Finding[];
+  /** Present only when an ignore file was applied. */
+  ignore?: IgnoreSummary;
+  /**
+   * Who and where the scan was run (`--owner`, `--device`, `--team`, or NIVORYN_OWNER, …). Present
+   * only when one of them was given; used to merge many results into one team record.
+   */
+  context?: ScanContext;
+  /** What the scanned configuration contains (MCP servers, modes, hooks, …). Since 0.4.0. */
+  inventory?: ScanInventory;
+}
+
+/** Labels a developer adds to a scan so results from many people can be merged. */
+export interface ScanContext {
+  owner?: string;
+  device?: string;
+  team?: string;
+  /** Repository remote as host/path ("github.com/acme/app"), never with credentials. */
+  repo?: string;
+  /** ISO 8601 time the scan ran. */
+  scannedAt: string;
+}
+
+/**
+ * Names and settings found in the scanned files, without values: no environment variables, no
+ * headers, no command arguments except a package name and version. Every string is redacted.
+ */
+export interface ScanInventory {
+  mcpServers: InventoryMcpServer[];
+  /** One entry per Claude Code / Codex / Gemini settings file that sets a mode or permissions. */
+  permissions: InventoryPermissions[];
+  hooks: InventoryHook[];
+  /** Claude Code commands, skills and subagents. */
+  extensions: InventoryExtension[];
+  n8nWorkflows: InventoryWorkflow[];
+  /** True when a list was cut at its limit. */
+  truncated?: boolean;
+}
+
+export interface InventoryMcpServer {
+  name: string;
+  file: string;
+  scope: "project" | "user";
+  /** "stdio" for a launched command, else the declared or inferred remote transport. */
+  transport: string;
+  /** Package a runner (npx, uvx, docker, …) fetches at launch, without its version. */
+  package?: string;
+  version?: string;
+  /** "pinned", "unpinned", "local" (a path), or "none" (no package is fetched). */
+  pinning: "pinned" | "unpinned" | "local" | "none";
+  /** Host name of a remote server. */
+  host?: string;
+  /** For a remote server: an Authorization-type header is configured (its value is not read). */
+  auth?: boolean;
+  disabled: boolean;
+}
+
+export interface InventoryPermissions {
+  file: string;
+  scope: "project" | "user";
+  product: string;
+  /** Default mode as written (e.g. "bypassPermissions", "acceptEdits", Codex "never"). */
+  mode?: string;
+  /** Codex sandbox_mode as written ("danger-full-access", "workspace-write", …). */
+  sandbox?: string;
+  /** The warning before bypass mode is suppressed (skipDangerousModePermissionPrompt). */
+  skipBypassPrompt?: boolean;
+  allow: number;
+  deny: number;
+  /** A rule pre-approves every shell command ("Bash", "Bash(*)" …). */
+  broadShell: boolean;
+}
+
+export interface InventoryHook {
+  file: string;
+  event: string;
+  /** First word of the command, as a file name ("node", "curl", "check.sh"). */
+  executable: string;
+}
+
+export interface InventoryExtension {
+  file: string;
+  kind: "command" | "skill" | "subagent";
+  name: string;
+  /** Number of tools its allowed-tools (or tools) pre-approve. */
+  tools: number;
+}
+
+export interface InventoryWorkflow {
+  file: string;
+  name: string;
+  nodes: number;
+  /** AI agent nodes. */
+  agents: number;
+  /** Nodes attached to an agent as tools. */
+  tools: number;
 }
 
 /** Optional human review layer merged on top of a scan to produce a client report. */

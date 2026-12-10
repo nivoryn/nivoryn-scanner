@@ -1,7 +1,8 @@
 import { Command, Option } from "commander";
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
+  plainText,
   reviewAnnotationsSchema,
   scanResultSchema,
   SEVERITIES,
@@ -14,17 +15,61 @@ import { BUILTIN_RULES, standardLabel } from "@nivoryn/rules";
 import {
   renderHtml,
   renderJson,
+  renderClientHtml,
   renderPdf,
   renderSarif,
   PdfUnavailableError,
 } from "@nivoryn/report-engine";
 import { scan, ScanError } from "./scan";
 import { applyBaseline, loadBaseline } from "./baseline";
+import {
+  addIgnoreEntry,
+  applyIgnore,
+  IGNORE_FILE_NAME,
+  isCalendarDate,
+  loadIgnoreFile,
+  MAX_EXPIRY_DAYS,
+  utcDay,
+  type IgnoreEntry,
+} from "./ignore";
 import { printable, renderTerminal } from "./terminal";
+import { scanContext } from "./context";
 import { PROJECT_CANDIDATES, SUPPORTED_SOURCES_DESCRIPTION } from "./discovery";
 import { VERSION } from "./version";
 
 type Format = "terminal" | "json" | "sarif" | "html" | "pdf";
+
+/** `--client` / `--prepared-by`: a client hand-over report instead of the standard HTML/PDF. */
+interface ClientLabels {
+  client: string;
+  preparedBy?: string;
+}
+
+const MAX_LABEL = 200;
+
+/** Validate --client and --prepared-by. Errors never repeat the value (it may hold escapes). */
+function clientLabels(
+  opts: { client?: string; preparedBy?: string },
+  format: Format,
+): ClientLabels | undefined {
+  if (opts.client === undefined) {
+    if (opts.preparedBy !== undefined) throw new ScanError("--prepared-by needs --client.");
+    return undefined;
+  }
+  if (format !== "html" && format !== "pdf")
+    throw new ScanError("--client makes a client report; use it with --format html or pdf.");
+  const check = (flag: string, value: string): string => {
+    const clean = plainText(value);
+    if (!clean) throw new ScanError(`${flag} is empty.`);
+    if (clean.length > MAX_LABEL)
+      throw new ScanError(`${flag} is longer than ${MAX_LABEL} characters.`);
+    return clean;
+  };
+  const client = check("--client", opts.client);
+  return opts.preparedBy === undefined
+    ? { client }
+    : { client, preparedBy: check("--prepared-by", opts.preparedBy) };
+}
 
 export interface CliIO {
   stdout: (s: string) => void;
@@ -44,6 +89,7 @@ async function emit(
   io: CliIO,
   color: boolean,
   verbose: boolean,
+  client?: ClientLabels,
 ) {
   if (format === "terminal") {
     io.stdout(renderTerminal(result, { color, verbose }) + "\n");
@@ -63,7 +109,9 @@ async function emit(
     } else io.stdout(text);
     return;
   }
-  const html = renderHtml(result, { review });
+  const html = client
+    ? renderClientHtml(result, { ...client, review })
+    : renderHtml(result, { review });
   const file = resolve(output ?? `nivoryn-report-${result.assessmentId}.${format}`);
   if (format === "html") {
     await writeFile(file, html, "utf8");
@@ -156,6 +204,22 @@ export function buildProgram(
       "--baseline <file>",
       "only report findings that are not in this earlier `nivoryn scan --format json` result; --fail-on then counts only new findings",
     )
+    .option(
+      "--ignore-file <file>",
+      `accepted risks (reason and expiry per entry); default: ${IGNORE_FILE_NAME} in the scanned directory, if present`,
+    )
+    .option("--no-ignore-file", `do not apply ${IGNORE_FILE_NAME}`)
+    .option(
+      "--client <name>",
+      "with --format html or pdf: a client hand-over report for this client",
+    )
+    .option("--prepared-by <name>", "with --client: the agency or person handing the report over")
+    .option(
+      "--owner <name>",
+      "label the result with its owner (name or email; or NIVORYN_OWNER), to merge results across a team",
+    )
+    .option("--device <label>", "label the result with a device name (or NIVORYN_DEVICE)")
+    .option("--team <name>", "label the result with a team name (or NIVORYN_TEAM)")
     .option("--verbose", "show evidence and remediation in terminal output", false)
     .option("--no-color", "disable colours")
     .action(
@@ -168,14 +232,25 @@ export function buildProgram(
         failOn?: string;
         allowIncomplete: boolean;
         baseline?: string;
+        ignoreFile?: string | false;
+        client?: string;
+        preparedBy?: string;
+        owner?: string;
+        device?: string;
+        team?: string;
         verbose: boolean;
         color: boolean;
       }) => {
+        const client = clientLabels(opts, opts.format);
+        const now = new Date();
+        const context = await scanContext(opts, process.env, resolve(opts.path), now);
         let result = await scan({
           path: opts.path,
           files: opts.file,
           includeUserConfig: opts.includeUserConfig,
+          now,
         });
+        if (context) result = { ...result, context };
         if (opts.baseline !== undefined) {
           const base = await loadBaseline(opts.baseline);
           if (base.tool.version !== VERSION)
@@ -188,6 +263,16 @@ export function buildProgram(
             );
           result = applyBaseline(result, base, opts.baseline);
         }
+        // After the baseline, so an accepted finding keeps its baseline state.
+        if (opts.ignoreFile !== false) {
+          const explicit = typeof opts.ignoreFile === "string";
+          const path = explicit
+            ? (opts.ignoreFile as string)
+            : join(resolve(opts.path), IGNORE_FILE_NAME);
+          const ignore = await loadIgnoreFile(path, { optional: !explicit });
+          if (ignore)
+            result = applyIgnore(result, ignore, explicit ? path : IGNORE_FILE_NAME, new Date());
+        }
         await emit(
           opts.format,
           result,
@@ -196,12 +281,20 @@ export function buildProgram(
           io,
           opts.color && !process.env.NO_COLOR,
           opts.verbose,
+          client,
         );
         if (result.baseline && opts.format !== "terminal") {
           const b = result.baseline;
           io.stderr(
             `nivoryn: baseline ${b.path}: ${b.new} new, ${b.unchanged} unchanged, ${b.updated} updated, ${b.absent} fixed since the baseline.\n`,
           );
+        }
+        if (result.ignore && opts.format !== "terminal") {
+          const g = result.ignore;
+          io.stderr(
+            `nivoryn: ignore file ${printable(g.path, 200)}: ${g.accepted} accepted, ${g.expired} expired, ${g.stale} stale.\n`,
+          );
+          for (const w of g.warnings) io.stderr(`nivoryn: warning: ${printable(w, 300)}\n`);
         }
         if (failOnExceeded(result, opts.failOn?.toUpperCase() as Severity | undefined))
           state.exitCode = 1;
@@ -229,33 +322,128 @@ export function buildProgram(
         .default("html"),
     )
     .option("-o, --output <file>", "write the report to this file")
-    .action(async (opts: { scan: string; review?: string; format: Format; output?: string }) => {
-      const scanJson = await readJsonFile(opts.scan, "scan result");
-      const parsedScan = scanResultSchema.safeParse(scanJson);
-      if (!parsedScan.success)
-        throw new ScanError(
-          `${opts.scan} is not a valid NIVORYN scan result: ${parsedScan.error.issues[0]?.message ?? "invalid"}`,
-        );
-      let review: ReviewAnnotations | undefined;
-      if (opts.review) {
-        const parsedReview = reviewAnnotationsSchema.safeParse(
-          await readJsonFile(opts.review, "review annotations"),
-        );
-        if (!parsedReview.success)
+    .option("--client <name>", "with html or pdf: a client hand-over report for this client")
+    .option("--prepared-by <name>", "with --client: the agency or person handing the report over")
+    .action(
+      async (opts: {
+        scan: string;
+        review?: string;
+        format: Format;
+        output?: string;
+        client?: string;
+        preparedBy?: string;
+      }) => {
+        const client = clientLabels(opts, opts.format);
+        const scanJson = await readJsonFile(opts.scan, "scan result");
+        const parsedScan = scanResultSchema.safeParse(scanJson);
+        if (!parsedScan.success)
           throw new ScanError(
-            `${printable(opts.review, 200)} is not valid review annotations (${printable(parsedReview.error.issues[0]?.path.join(".") ?? "", 80)}).`,
+            `${opts.scan} is not a valid NIVORYN scan result: ${parsedScan.error.issues[0]?.message ?? "invalid"}`,
           );
-        review = parsedReview.data;
-        const unknown = Object.keys(review.findings ?? {}).filter(
-          (id) => !parsedScan.data.findings.some((f) => f.id === id),
+        let review: ReviewAnnotations | undefined;
+        if (opts.review) {
+          const parsedReview = reviewAnnotationsSchema.safeParse(
+            await readJsonFile(opts.review, "review annotations"),
+          );
+          if (!parsedReview.success)
+            throw new ScanError(
+              `${printable(opts.review, 200)} is not valid review annotations (${printable(parsedReview.error.issues[0]?.path.join(".") ?? "", 80)}).`,
+            );
+          review = parsedReview.data;
+          const known = new Set(
+            [...parsedScan.data.findings, ...(parsedScan.data.accepted ?? [])].map((f) => f.id),
+          );
+          const unknown = Object.keys(review.findings ?? {}).filter((id) => !known.has(id));
+          if (unknown.length)
+            throw new ScanError(
+              `Review references findings that are not in the scan: ${printable(unknown.join(", "), 200)}`,
+            );
+        }
+        await emit(
+          opts.format,
+          parsedScan.data as ScanResult,
+          review,
+          opts.output,
+          io,
+          false,
+          false,
+          client,
         );
-        if (unknown.length)
+      },
+    );
+
+  const ignore = program
+    .command("ignore")
+    .description(
+      `manage accepted risks in ${IGNORE_FILE_NAME} (each with a reason and an expiry date)`,
+    );
+  ignore
+    .command("add")
+    .argument("<rule>", 'rule ID, e.g. "NIV-006"')
+    .description(`accept a finding as a known risk: add an entry to ${IGNORE_FILE_NAME}`)
+    .option("--file <glob>", "file the finding is in, relative to the project (globs: *, ?, **)")
+    .option(
+      "--pointer <pointer>",
+      'with --file: JSON pointer of the finding, or a parent (e.g. "/mcpServers/browser")',
+    )
+    .option("--node <name>", "with --file: MCP server, n8n node or subagent name")
+    .option(
+      "--fingerprint <hex>",
+      'instead of --file: the finding\'s SARIF fingerprint ("nivoryn/v1")',
+    )
+    .requiredOption("--reason <text>", "why the risk is accepted (shown in every report)")
+    .requiredOption("--expires <date>", "last day the acceptance applies, YYYY-MM-DD (UTC)")
+    .option("--accepted-by <name>", "who accepted the risk")
+    .option("-p, --path <dir>", "project directory", process.cwd())
+    .option("--ignore-file <file>", `file to edit (default: ${IGNORE_FILE_NAME} in the project)`)
+    .action(
+      async (
+        rule: string,
+        opts: {
+          file?: string;
+          pointer?: string;
+          node?: string;
+          fingerprint?: string;
+          reason: string;
+          expires: string;
+          acceptedBy?: string;
+          path: string;
+          ignoreFile?: string;
+        },
+      ) => {
+        const found = findRule(rule);
+        if (!found)
           throw new ScanError(
-            `Review references findings that are not in the scan: ${printable(unknown.join(", "), 200)}`,
+            `unknown rule ${printable(rule, 40)}. Run "nivoryn rules" for the list.`,
           );
-      }
-      await emit(opts.format, parsedScan.data as ScanResult, review, opts.output, io, false, false);
-    });
+        if (!isCalendarDate(opts.expires))
+          throw new ScanError("--expires must be a date written YYYY-MM-DD.");
+        const today = utcDay(new Date());
+        if (opts.expires < today)
+          throw new ScanError("--expires is in the past; an acceptance needs a future end date.");
+        const entry: IgnoreEntry = {
+          rule: found.meta.id,
+          ...(opts.file !== undefined ? { file: opts.file } : {}),
+          ...(opts.pointer !== undefined ? { pointer: opts.pointer } : {}),
+          ...(opts.node !== undefined ? { node: opts.node } : {}),
+          ...(opts.fingerprint !== undefined ? { fingerprint: opts.fingerprint } : {}),
+          reason: opts.reason,
+          expires: opts.expires,
+          ...(opts.acceptedBy !== undefined ? { acceptedBy: opts.acceptedBy } : {}),
+        };
+        const path = opts.ignoreFile ?? join(resolve(opts.path), IGNORE_FILE_NAME);
+        const file = await addIgnoreEntry(path, entry);
+        io.stdout(
+          `Added entries[${file.entries.length - 1}] (${entry.rule}, expires ${entry.expires}) to ${printable(path, 200)}.\n`,
+        );
+        const limit = new Date(`${today}T00:00:00Z`);
+        limit.setUTCDate(limit.getUTCDate() + MAX_EXPIRY_DAYS);
+        if (opts.expires > limit.toISOString().slice(0, 10))
+          io.stderr(
+            "nivoryn: warning: the expiry is more than a year away; review accepted risks at least once a year.\n",
+          );
+      },
+    );
 
   program
     .command("rules")
@@ -344,6 +532,16 @@ export function buildProgram(
     });
 
   program
+    .command("team")
+    .description(
+      "NIVORYN Team (pilot, not part of this package): merge many results, org policy, drift, audit evidence. See https://getnivoryn.com/team",
+    )
+    .allowUnknownOption()
+    .allowExcessArguments()
+    // Handled by runCli before parsing; listed here for `nivoryn --help`.
+    .action(() => undefined);
+
+  program
     .command("version")
     .description("print the version")
     .action(() => io.stdout(`nivoryn ${VERSION}\n`));
@@ -372,7 +570,33 @@ function wrapText(text: string, width: number): string[] {
   return lines;
 }
 
+/** The team package, loaded only when `nivoryn team` is run. Overridable for tests. */
+export const teamLoader = {
+  load: async (): Promise<{ runTeam(argv: string[], io: CliIO): Promise<number> }> => {
+    // A variable specifier: the bundler leaves it alone, so the free CLI never contains team code.
+    const spec = "@nivoryn/team";
+    return (await import(/* @vite-ignore */ spec)) as {
+      runTeam(argv: string[], io: CliIO): Promise<number>;
+    };
+  },
+};
+
+export const TEAM_NOT_INSTALLED =
+  "NIVORYN Team (merge many results, org policy, drift, audit evidence) is not part of this package and is not installed. It is in a pilot; to join, see https://getnivoryn.com/team\n";
+
+async function runTeamCommand(argv: string[], io: CliIO): Promise<number> {
+  let mod: Awaited<ReturnType<typeof teamLoader.load>>;
+  try {
+    mod = await teamLoader.load();
+  } catch {
+    io.stderr(`nivoryn: ${TEAM_NOT_INSTALLED}`);
+    return 2;
+  }
+  return mod.runTeam(argv, io);
+}
+
 export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<number> {
+  if (argv[0] === "team") return runTeamCommand(argv.slice(1), io);
   const state = { exitCode: 0 };
   const program = buildProgram(io, state);
   try {

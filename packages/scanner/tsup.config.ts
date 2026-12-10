@@ -16,8 +16,9 @@ export default defineConfig({
   // nivoryn@x.y.z then runs exactly the code that was tested and published, with no dependency
   // resolved at install time (no version ranges, nothing to substitute). Licenses of the bundled
   // libraries: THIRD_PARTY_LICENSES.md.
-  noExternal: [/^@nivoryn\//, "commander", "jsonc-parser", "picocolors", "zod"],
-  external: ["playwright-core", "playwright"],
+  noExternal: [/^@nivoryn\/(?!team$)/, "commander", "jsonc-parser", "picocolors", "zod"],
+  // NIVORYN Team is a separately licensed package: loaded at run time when installed, never bundled.
+  external: ["playwright-core", "playwright", "@nivoryn/team"],
   define: { __NIVORYN_VERSION__: JSON.stringify(pkg.version) },
   // commander is CommonJS and requires Node built-ins ("events", "child_process" for its
   // sub-command feature, which nivoryn does not use): give the ES module bundle a require().

@@ -70,7 +70,10 @@ describe("scan()", () => {
     // The valid settings file is still evaluated.
     expect(result.findings.some((f) => f.ruleId === "NIV-001")).toBe(true);
     // Diagnostics are not counted as security findings.
-    expect(result.summary.counts.INFO).toBe(0);
+    const infoFindings = result.findings.filter(
+      (f) => f.ruleId !== "NIV-000" && f.severity === "INFO",
+    );
+    expect(result.summary.counts.INFO).toBe(infoFindings.length);
   });
 
   it("accepts JSON with comments and trailing commas", async () => {

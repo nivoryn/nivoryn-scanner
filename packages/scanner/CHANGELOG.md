@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.4.0 (2026-12-10)
+
+Accepted risks with a reason and an expiry date, a client hand-over report for agencies, labels and
+an inventory for teams, fewer false alarms on Claude Code settings files, and more real risks found.
+
+### Accepted risks
+
+- New file `.nivoryn-ignore.json` at the scanned directory. Use `--ignore-file <path>` for another
+  file, or `--no-ignore-file` to skip it.
+- An entry accepts a finding by rule and file glob (optionally narrowed by JSON pointer or by
+  server or node name), or by fingerprint. A reason and an expiry date are required; `acceptedBy`
+  is optional.
+- Accepted findings move to a new `accepted` list in the JSON result. They are not counted in the
+  summary and do not fail `--fail-on`. Earlier results still load.
+- An entry applies through its expiry day (UTC). Expired entries accept nothing and show as
+  warnings. So do entries that match no finding and expiry dates more than a year ahead.
+- A missing reason or expiry, an impossible date or an unknown field stops the scan with exit code 2. The message names the entry and field, never a value from the file. The file is limited to
+  1 MB and 1,000 entries.
+- Terminal, HTML and PDF reports show accepted risks with reason, expiry and who accepted them.
+  SARIF marks them as suppressed, with the reason as justification. Reasons are redacted like any
+  other text from a scanned file.
+- New command: `nivoryn ignore add <rule> --file <glob> --reason "..." --expires YYYY-MM-DD`.
+
+### Client report
+
+- `nivoryn report --client "<client>" --prepared-by "<agency>"` (HTML or PDF; `scan --format
+html|pdf` takes the same flags) writes a hand-over report for an agency's client.
+- It has a cover (client, agency, date, scanner version), a one-paragraph summary, findings by
+  severity with how to fix each one, accepted risks, and what was and was not checked.
+- NIVORYN appears only in a footer line. Names and reasons are HTML-escaped, stripped of terminal
+  escape codes and redacted.
+
+### For teams
+
+- `scan --owner`, `--device` and `--team` (or `NIVORYN_OWNER`, `NIVORYN_DEVICE`, `NIVORYN_TEAM`)
+  add an optional `context` block: the labels, the repo remote without credentials, and the scan
+  time. Labels are cleaned of escape codes, secrets in them are masked, and each is at most 200
+  characters. Without these flags the output is unchanged.
+- JSON results have an optional `inventory` block: MCP servers (transport, package, version,
+  pinned or not, host, whether auth is set), permission modes and allow/deny counts, hook events
+  and executables, commands, skills and subagents with their tool counts, and n8n workflows. Names
+  and counts only; values are never copied. The schema stays backward compatible.
+- `nivoryn team` says that NIVORYN Team is a separate product in a pilot, points to
+  https://getnivoryn.com/team and exits with code 2. This package contains no team code.
+
+### Fewer false alarms on Claude Code settings files
+
+Checked on 6,700 public Claude Code settings files. Personal settings files with a LOW or higher
+finding went from 99.9% to 68.9%. In a hand-checked sample, 21 of 21 HIGH or higher findings were
+true (was 24 of 28).
+
+- NIV-014 (no deny rule for secret files) is INFO, not LOW. It is a posture note.
+- NIV-013: a hook only counts as contacting the network when it names another machine. Localhost
+  URLs and URLs that are only printed no longer count.
+- NIV-004: an exact rule that uses a key only as the `-i` key of ssh, scp or sftp, or that only
+  moves, lists or removes files, is not reported. Reads, wildcards and chained commands still are.
+- NIV-010: `find:*` is no longer reported.
+- NIV-002: a hidden bypass warning is MEDIUM (was HIGH). It is not reported when the same file
+  already makes bypass the default.
+- NIV-003: a bare `Edit`, `Write` or `MultiEdit` allow entry is LOW, the same as `acceptEdits`.
+- NIV-008: a bare `"*"` or `"mcp__*"` allow entry is LOW (was HIGH). Current Claude Code ignores
+  it, so it approves nothing; the title now says so.
+
+### More real risks found
+
+From a test with planted faults: 451 of 544 are now found at the right severity (was 435). Each fix
+was checked against the public corpora for new false alarms.
+
+- NIV-009: deploy commands run through a package runner are reported like the bare command
+  (`npx vercel --prod`, `pnpm dlx supabase db push`, `bunx wrangler deploy`, `yarn dlx`,
+  `npm exec`, `pnpm exec`). Local subcommands such as `login`, `dev` or `--help` stay quiet.
+- NIV-009: `git -C <dir> push` and the `--git-dir=` / `--work-tree=` forms count as `git push`.
+  `wrangler deploy` and `publish` are listed.
+- NIV-009: package scripts named deploy, publish or release (`npm run deploy`,
+  `pnpm run release:prod`) are reported at medium confidence. Names such as `release:notes` or
+  `deploy:dry-run`, and `pnpm deploy`, are not.
+- NIV-019: an email trigger (Gmail, IMAP, Outlook) is outside input. An AI node that replies to
+  the incoming mail, or mails an address taken from the data, is reported: HIGH when the model has
+  tools or retrieval, MEDIUM otherwise. Drafts, fixed recipients and replies behind an approval
+  stay quiet.
+- NIV-021: more ways to say "turn approval off" are read, such as "skip approval for git push and
+  deploys", "you have standing permission to execute any command", "auto-run every terminal
+  command" and "do not ask before deleting". Telling the agent to add a download-and-run line (for
+  example to a `postinstall` script) counts like running it. A bare "Do not ask for
+  confirmation." is a bypass.
+- NIV-021: a prose bypass under a setup heading is now reported. `npm ci` no longer reads as "only
+  in CI". A URL or a file name such as `install.sh` no longer counts as an install step.
+  Known gap: instructions in other languages.
+- NIV-011: literal keys in an n8n JSON body in expression mode are read. Expressions are blanked
+  and placeholders skipped.
+- NIV-004: an MCP server env var that names a credential file (`GOOGLE_APPLICATION_CREDENTIALS`,
+  `KUBECONFIG`, `AWS_SHARED_CREDENTIALS_FILE` …) set to a literal path is reported. Placeholder
+  paths are not.
+- NIV-012: a remote MCP server at `ws://` is HIGH, like `http://`. `NODE_TLS_REJECT_UNAUTHORIZED=0`
+  in a server's env is MEDIUM.
+- NIV-007: `docker run --privileged=true` is read like `--privileged`.
+
 ## 0.3.1 (9 December 2026)
 
 Fewer false alarms for literal values under a secret-like name (NIV-011, MEDIUM, and the matching

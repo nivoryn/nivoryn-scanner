@@ -1012,7 +1012,8 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
       const optionsEnd = skip ? (image ? image.index + skip : args.length) : 0;
       args.forEach((a, i) => {
         const next = args[i + 1] ?? "";
-        if (a === "--privileged") issues.push("--privileged");
+        if (a === "--privileged" || /^--privileged=(?:true|1)$/i.test(a))
+          issues.push("--privileged");
         if (
           /^--(network|net)=host$/.test(a) ||
           ((a === "--network" || a === "--net") && next === "host")
@@ -1069,6 +1070,27 @@ export function riskyLaunch(docs: ParsedDocument[]): RawFinding[] {
 export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const s of allServers(docs)) {
+    // Node.js accepts any TLS certificate with this set to "0": every HTTPS call the server makes
+    // can be read and changed on the way (recall test 10 Dec 2026, R13).
+    const tls = s.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    if (typeof tls === "string" && tls.trim() === "0")
+      out.push({
+        title: `MCP server "${s.name}" turns off TLS certificate checks (NODE_TLS_REJECT_UNAUTHORIZED=0)`,
+        severity: "MEDIUM",
+        confidence: "high",
+        server: s.name,
+        detail:
+          "With NODE_TLS_REJECT_UNAUTHORIZED set to 0, the server accepts any certificate, so anyone on the network path can read and change its HTTPS traffic, including the credentials it sends.",
+        remediation:
+          "Remove NODE_TLS_REJECT_UNAUTHORIZED from the server's env. For a private certificate authority, point NODE_EXTRA_CA_CERTS at its certificate instead.",
+        evidence: [
+          serverEvidence(
+            s,
+            ["env", "NODE_TLS_REJECT_UNAUTHORIZED"],
+            `${s.name} env.NODE_TLS_REJECT_UNAUTHORIZED = "0"`,
+          ),
+        ],
+      });
     if (!s.url) continue;
     let parsed: URL | undefined;
     try {
@@ -1084,9 +1106,13 @@ export function insecureTransport(docs: ParsedDocument[]): RawFinding[] {
       });
       continue;
     }
-    if (parsed.protocol === "http:" && !isLocalHost(parsed.hostname)) {
+    // ws:// is the WebSocket form of http://: the same plain text (recall test 10 Dec 2026, R14).
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "ws:") &&
+      !isLocalHost(parsed.hostname)
+    ) {
       out.push({
-        title: `Remote MCP server "${s.name}" uses unencrypted HTTP`,
+        title: `Remote MCP server "${s.name}" uses unencrypted ${parsed.protocol === "ws:" ? "WebSocket (ws://)" : "HTTP"}`,
         confidence: "high",
         server: s.name,
         evidence: [
@@ -1329,12 +1355,28 @@ export function bridgeTransport(docs: ParsedDocument[]): RawFinding[] {
   return out;
 }
 
+/**
+ * Environment variables whose value is the path of a credential file, whatever the file is called:
+ * a service-account key at "/Users/x/keys/proj-sa.json" is read through GOOGLE_APPLICATION_CREDENTIALS
+ * (recall test 10 Dec 2026, P06).
+ */
+const CREDENTIAL_FILE_ENV_RE =
+  /^(?:GOOGLE_APPLICATION_CREDENTIALS|KUBECONFIG|AWS_SHARED_CREDENTIALS_FILE|AZURE_AUTH_LOCATION|AZURE_CLIENT_CERTIFICATE_PATH|GOOGLE_GHA_CREDS_PATH|CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE|[A-Z0-9_]*(?:SERVICE_ACCOUNT|CREDENTIALS?)(?:_KEY)?_(?:FILE|PATH|JSON_PATH))$/;
+/** A path written as an example: "/path/to/key.json", "<path>", "${HOME}/...", "C:\\your\\key.json". */
+const PLACEHOLDER_PATH_RE =
+  /path[\\/]to[\\/]|[<>]|\$\{|\$[A-Za-z_]|%[A-Za-z_]+%|\{\{|\byour\b|\bexample\b|placeholder|replace|change[-_]?me|x{3,}|\.\.\.|\busername\b/i;
+
 /** NIV-004 (MCP part): environment variables pointing servers at credential files. */
 export function sensitiveEnvPaths(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const s of allServers(docs)) {
     for (const [key, value] of Object.entries(s.env)) {
-      if (typeof value === "string" && /[\\/]/.test(value) && sensitivePathMatch(value)) {
+      if (typeof value !== "string" || !/[\\/]/.test(value)) continue;
+      const byName =
+        CREDENTIAL_FILE_ENV_RE.test(key) &&
+        !PLACEHOLDER_PATH_RE.test(value) &&
+        /^(?:~|\/|[A-Za-z]:[\\/]|\.{1,2}[\\/])./.test(value.trim());
+      if (byName || sensitivePathMatch(value)) {
         out.push({
           title: `MCP server "${s.name}" is pointed at a credential file (${key})`,
           confidence: "medium",

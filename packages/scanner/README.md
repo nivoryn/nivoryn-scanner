@@ -18,6 +18,7 @@ npx nivoryn scan --fail-on high        # CI: exit 1 on HIGH or CRITICAL
 npx nivoryn scan --fail-on high --baseline nivoryn-baseline.json  # ... only if new since the baseline
 npx nivoryn scan --include-user-config # also ~/.claude, Claude Desktop, Cursor
 npx nivoryn rules                      # what is checked
+npx nivoryn report -s scan.json --client "Acme Ltd" --prepared-by "Your Agency" -o acme.html
 ```
 
 To scan a repository you do not trust, run `npx` from a neutral folder with `--path`
@@ -40,7 +41,86 @@ the baseline like code, because whatever is in it no longer fails the build, and
 after upgrading if many findings show as updated. A file that cannot be evaluated still fails the
 gate.
 
+## Accepted risks: `.nivoryn-ignore.json`
+
+Some findings are known and accepted for now. List them in `.nivoryn-ignore.json` at the scanned
+directory (found automatically; `--ignore-file <path>` uses another file, `--no-ignore-file` none).
+Each entry needs a reason and an expiry date:
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "rule": "NIV-006",
+      "file": ".mcp.json",
+      "node": "browser",
+      "reason": "Version is pinned by the container image; tracked in OPS-142",
+      "expires": "2027-03-31",
+      "acceptedBy": "Jane Doe"
+    },
+    {
+      "rule": "NIV-005",
+      "file": "**/settings.json",
+      "pointer": "/permissions/allow",
+      "reason": "Research agent; runs in a sandbox without credentials",
+      "expires": "2027-01-15"
+    },
+    {
+      "rule": "NIV-011",
+      "fingerprint": "0123456789abcdef",
+      "reason": "...",
+      "expires": "2027-02-01"
+    }
+  ]
+}
+```
+
+- `rule` (required): the rule ID. NIV-000 ("could not be evaluated") cannot be accepted.
+- Location: `file`, a path relative to the project (`*` and `?` within one folder, `**` across
+  folders), optionally narrowed by `pointer` (the JSON pointer shown in the report, or a parent of
+  it) and `node` (MCP server, n8n node or subagent name). Or instead `fingerprint`: the finding's
+  `partialFingerprints["nivoryn/v1"]` from `--format sarif`.
+- `reason` and `expires` (`YYYY-MM-DD`) are required; `acceptedBy` is optional. An entry applies
+  through its expiry day in UTC and stops the day after, on every machine alike.
+
+Matching findings move to `accepted` in the JSON result, are listed under "Accepted risks" with
+their reason and expiry in the terminal, HTML and PDF reports, are SARIF results with an
+`accepted` suppression and the reason as justification, and do not count for `--fail-on`. An
+expired entry accepts nothing (its findings fail the gate again) and is reported as a warning, as
+are entries that match nothing and expiries more than a year ahead. An invalid file stops the scan
+(exit code `2`); error messages name the entry and field, never the file's values.
+
+`npx nivoryn ignore add NIV-006 --file .mcp.json --node browser --reason "..." --expires 2027-03-31`
+adds an entry (and creates the file). Review changes to this file like code: whoever can edit it can
+hide a finding from the gate until the entry expires. When scanning a repository you do not trust,
+add `--no-ignore-file`.
+
+## Client report for agencies
+
+`npx nivoryn report -s scan.json --client "Acme Ltd" --prepared-by "Your Agency" -o acme.html`
+(or `--format pdf`; `scan --format html|pdf` takes the same flags) writes a hand-over report for a
+client: a cover with client, agency, date and scanner version; a one-paragraph summary in plain
+words; findings grouped by severity with how to fix each one; the accepted risks with reason,
+expiry and who accepted them; and what was and was not checked. The only mention of NIVORYN is a
+footer line. Names and reasons are HTML-escaped, stripped of terminal escape codes and redacted
+like every other report field.
+
 PDF output (`--format pdf`) needs a headless Chromium: install `playwright-core` and run `npx playwright install chromium`, or set `NIVORYN_CHROMIUM_PATH`.
+
+## For teams
+
+For one repo and one person, this scanner is complete. For a company, `nivoryn scan --owner
+ana@acme.com --device ana-mbp --team payments` (or `NIVORYN_OWNER`, `NIVORYN_DEVICE`,
+`NIVORYN_TEAM`) adds a `context` block to the JSON result: the labels, the repo remote without
+credentials, and the scan time. Without these flags nothing is added. Every JSON result also has an
+`inventory` block (MCP servers with pinning and auth, permission modes, hook executables, skills,
+n8n workflows; names and counts only, no values).
+
+NIVORYN Team (merge many results into one org record, check an org policy in CI, report drift,
+write an auditor evidence pack, all offline) is a separate product in a pilot. It is not part of
+this package and is not on npm yet. `nivoryn team` only says so and points to the pilot page:
+https://getnivoryn.com/team.
 
 ## Not a guarantee
 

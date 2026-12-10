@@ -40,6 +40,82 @@ export const findingSchema = z.object({
       owasp: z.array(z.string().regex(/^(?:LLM(?:0[1-9]|10):20\d\d|ASI(?:0[1-9]|10))$/)).max(8),
     })
     .optional(),
+  acceptance: z
+    .object({
+      reason: z.string().max(2000),
+      expires: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      acceptedBy: z.string().max(200).optional(),
+      entry: z.number().int().nonnegative(),
+    })
+    .optional(),
+});
+
+const label = z.string().max(500);
+const LIST_MAX = 5000;
+
+export const scanContextSchema = z.object({
+  owner: label.optional(),
+  device: label.optional(),
+  team: label.optional(),
+  repo: label.optional(),
+  scannedAt: z.string().max(40),
+});
+
+export const scanInventorySchema = z.object({
+  mcpServers: z
+    .array(
+      z.object({
+        name: label,
+        file: label,
+        scope: z.enum(["project", "user"]),
+        transport: label,
+        package: label.optional(),
+        version: label.optional(),
+        pinning: z.enum(["pinned", "unpinned", "local", "none"]),
+        host: label.optional(),
+        auth: z.boolean().optional(),
+        disabled: z.boolean(),
+      }),
+    )
+    .max(LIST_MAX),
+  permissions: z
+    .array(
+      z.object({
+        file: label,
+        scope: z.enum(["project", "user"]),
+        product: label,
+        mode: label.optional(),
+        sandbox: label.optional(),
+        skipBypassPrompt: z.boolean().optional(),
+        allow: z.number().int().nonnegative(),
+        deny: z.number().int().nonnegative(),
+        broadShell: z.boolean(),
+      }),
+    )
+    .max(LIST_MAX),
+  hooks: z.array(z.object({ file: label, event: label, executable: label })).max(LIST_MAX),
+  extensions: z
+    .array(
+      z.object({
+        file: label,
+        kind: z.enum(["command", "skill", "subagent"]),
+        name: label,
+        tools: z.number().int().nonnegative(),
+      }),
+    )
+    .max(LIST_MAX),
+  n8nWorkflows: z
+    .array(
+      z.object({
+        file: label,
+        name: label,
+        nodes: z.number().int().nonnegative(),
+        agents: z.number().int().nonnegative(),
+        tools: z.number().int().nonnegative(),
+      }),
+    )
+    .max(LIST_MAX),
+  truncated: z.boolean().optional(),
 });
 
 export const scanResultSchema = z.object({
@@ -90,6 +166,19 @@ export const scanResultSchema = z.object({
       absent: z.number(),
     })
     .optional(),
+  accepted: z.array(findingSchema).optional(),
+  ignore: z
+    .object({
+      path: z.string(),
+      entries: z.number(),
+      accepted: z.number(),
+      expired: z.number(),
+      stale: z.number(),
+      warnings: z.array(z.string()),
+    })
+    .optional(),
+  context: scanContextSchema.optional(),
+  inventory: scanInventorySchema.optional(),
 });
 
 export const reviewAnnotationsSchema = z.object({

@@ -157,7 +157,7 @@ describe("nivoryn scan --baseline", () => {
 
   it("reports exactly the finding missing from the baseline as new, and fails on it", async () => {
     const scan = await scanJson();
-    const removed = byTitle(scan, "No deny rule for .env files in project settings");
+    const removed = byTitle(scan, 'Every tool of MCP server "crm" is auto-approved ("mcp__crm")');
     expect(removed.severity).toBe("LOW");
     const base = await saveBaseline({
       ...scan,
@@ -506,7 +506,7 @@ describe("edits between the baseline and the scan", () => {
 describe("SARIF with a baseline", () => {
   it("marks every result new, unchanged or updated, and never emits fixed findings", async () => {
     const scan = await scanJson();
-    const removed = byTitle(scan, "No deny rule for .env files in project settings");
+    const removed = byTitle(scan, 'Every tool of MCP server "crm" is auto-approved ("mcp__crm")');
     const fixed: Finding = {
       ...scan.findings[0]!,
       id: "F-999",
@@ -535,7 +535,7 @@ describe("SARIF with a baseline", () => {
 describe("terminal output with a baseline", () => {
   it("lists only new findings unless --verbose, and keeps summary counts over all findings", async () => {
     const scan = await scanJson();
-    const removed = byTitle(scan, "No deny rule for .env files in project settings");
+    const removed = byTitle(scan, 'Every tool of MCP server "crm" is auto-approved ("mcp__crm")');
     const reworded = byTitle(scan, 'Fetching any URL is auto-approved ("WebFetch")');
     const base = await saveBaseline({
       ...fromOlderVersion(scan),

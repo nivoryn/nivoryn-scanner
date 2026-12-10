@@ -81,7 +81,12 @@ export function renderTerminal(
   // With a baseline, findings already in it are listed only with --verbose.
   const listed = b && !opts.verbose ? findings.filter((f) => f.baselineState === "new") : findings;
   const hidden = findings.length - listed.length;
-  if (findings.length === 0) {
+  const accepted = scan.accepted ?? [];
+  if (findings.length === 0 && accepted.length > 0) {
+    lines.push(
+      `  ${c.green("No open findings.")} ${c.gray("Every finding is an accepted risk (below).")}`,
+    );
+  } else if (findings.length === 0) {
     lines.push(
       `  ${c.green("No supported rule matched.")} ${c.gray("This does not mean the agent is secure — see `nivoryn rules` for what is checked.")}`,
     );
@@ -118,9 +123,32 @@ export function renderTerminal(
         `   ${c.gray(`${hidden} finding${hidden === 1 ? "" : "s"} already in the baseline (unchanged or updated) ${hidden === 1 ? "is" : "are"} hidden; --verbose shows them.`)}`,
       );
   }
+  if (accepted.length > 0 || scan.ignore) {
+    lines.push("");
+    lines.push(
+      `  ${c.bold("Accepted risks")} ${c.gray(`(${accepted.length}, from ${printable(scan.ignore?.path ?? "ignore file", 200)}; not counted by --fail-on)`)}`,
+    );
+    for (const f of accepted) {
+      const a = f.acceptance;
+      lines.push(`   ${sev(f.severity)} ${c.gray(f.id)} ${printable(f.title, 220)}`);
+      const e = f.evidence[0];
+      if (e)
+        lines.push(
+          `            ${c.gray(`${f.ruleId} · ${printable(e.file, 200)}${e.line ? `:${e.line}` : ""}`)}`,
+        );
+      if (a)
+        lines.push(
+          `            ${c.gray("Accepted until")} ${a.expires}${a.acceptedBy ? ` ${c.gray("by")} ${printable(a.acceptedBy, 120)}` : ""}${c.gray(":")} ${printable(a.reason, 300)}`,
+        );
+    }
+    for (const w of scan.ignore?.warnings ?? [])
+      lines.push(`   ${c.yellow("!")} ${printable(w, 300)}`);
+  }
   lines.push("");
   const counts = SEVERITIES.map((s) => `${s} ${scan.summary.counts[s]}`).join(c.gray("  ·  "));
-  lines.push(`  ${c.bold("Summary")}  ${counts}`);
+  lines.push(
+    `  ${c.bold("Summary")}  ${counts}${accepted.length ? c.gray(`  ·  ${accepted.length} accepted`) : ""}`,
+  );
   if (!scan.complete) {
     lines.push(
       `  ${c.red(c.bold("INCOMPLETE SCAN"))} ${c.red("— some files could not be evaluated. Their contents are unknown, not safe.")}`,

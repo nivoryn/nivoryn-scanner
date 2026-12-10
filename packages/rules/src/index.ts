@@ -19,3 +19,4 @@ export { classifySecret } from "./rules/secrets";
 export { packageExecution } from "./rules/mcp";
 export { isN8nWorkflowData, n8nWorkflowsOf } from "./n8n";
 export { classifySecret as classifySecretValue } from "./rules/secrets";
+export { inventoryOf, splitPackageSpec, MAX_INVENTORY_ITEMS } from "./inventory";

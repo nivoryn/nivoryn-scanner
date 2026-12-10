@@ -66,7 +66,7 @@ const POSITIVE: Case[] = [
   { fixture: "NIV-011-secrets/positive-settings", rule: "NIV-011", min: 2 },
   { fixture: "NIV-012-transport/positive", rule: "NIV-012", min: 1, severity: "HIGH" },
   { fixture: "NIV-013-hooks/positive", rule: "NIV-013", min: 2 },
-  { fixture: "NIV-014-env-deny/positive", rule: "NIV-014", min: 1, severity: "LOW" },
+  { fixture: "NIV-014-env-deny/positive", rule: "NIV-014", min: 1, severity: "INFO" },
   // Codex CLI (config.toml)
   { fixture: "NIV-002-bypass/positive-codex", rule: "NIV-002", min: 1, severity: "CRITICAL" },
   { fixture: "NIV-002-bypass/positive-codex-sandbox", rule: "NIV-002", min: 1, severity: "HIGH" },

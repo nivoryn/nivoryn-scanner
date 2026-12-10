@@ -25,7 +25,11 @@ const HOW_TO_CREATE = "Create one with `nivoryn scan --format json -o <file>`.";
 const SCHEMA_KEY = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
 
 /** Where and what a schema issue is, without echoing any value (or arbitrary key) from the file. */
-function describeIssue(issue: { code: string; path: PropertyKey[]; expected?: unknown }): string {
+export function describeIssue(issue: {
+  code: string;
+  path: PropertyKey[];
+  expected?: unknown;
+}): string {
   const where =
     issue.path
       .map((seg) =>

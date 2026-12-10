@@ -7,6 +7,7 @@ import {
   type SourceStatus,
 } from "@nivoryn/shared";
 import {
+  inventoryOf,
   isN8nWorkflowData,
   runRules,
   summarize,
@@ -246,7 +247,24 @@ export function evaluateSources(entries: SourceText[], ctx: EvaluateContext): Sc
     summary: summarize(findings),
     notChecked,
     limitations: LIMITATIONS,
+    inventory: safeInventory(documents),
   };
+}
+
+/** The inventory never stops a scan: on an internal error it is left empty. */
+function safeInventory(documents: ParsedDocument[]): ScanResult["inventory"] {
+  try {
+    return inventoryOf(documents);
+  } catch {
+    return {
+      mcpServers: [],
+      permissions: [],
+      hooks: [],
+      extensions: [],
+      n8nWorkflows: [],
+      truncated: true,
+    };
+  }
 }
 
 export const MAX_VIRTUAL_FILES = 25;
