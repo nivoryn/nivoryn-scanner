@@ -1,0 +1,17 @@
+{
+  "name": "nivoryn-scanner",
+  "description": "Claude Code plugin for nivoryn, an offline scanner for AI agent, MCP and n8n configuration files.",
+  "owner": {
+    "name": "NIVORYN",
+    "url": "https://github.com/nivoryn"
+  },
+  "plugins": [
+    {
+      "name": "nivoryn",
+      "source": "./plugin",
+      "description": "Scan .mcp.json, Claude Code settings and n8n workflows for risky agent permissions, and explain the findings in plain language.",
+      "category": "security",
+      "tags": ["security", "mcp", "n8n", "claude-code", "scanner"]
+    }
+  ]
+}

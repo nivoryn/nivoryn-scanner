@@ -8,6 +8,7 @@ import {
   isBroadRulePath,
   isRecord,
   isWildcardSpecifier,
+  mcpServersOf,
   permissionRulesOf,
   sensitivePathMatch,
   asStringArray,
@@ -16,7 +17,24 @@ import {
   type ParsedDocument,
   type PermissionRule,
 } from "../model";
-import { mcpToolEffect } from "../tool-effect";
+import {
+  approvedToolDetail,
+  approvedToolKind,
+  drivesLocalApp,
+  namesHostedService,
+  reachesOnlyTheUser,
+} from "../approval-tools";
+import {
+  checksPresenceOnly,
+  readOnlyQuery,
+  informationalInvocation,
+  readsNoSecretValue,
+  splitCommands,
+  serviceManagerReadOnly,
+  sshFixedHostCommand,
+} from "./readonly-commands";
+import { allServers, readOnlyServer } from "./mcp";
+import { credentialUse, ruleWidens } from "./credential-commands";
 
 const CLAUDE_SETTINGS = ["claude-code-settings", "claude-code-user"] as const;
 
@@ -187,7 +205,9 @@ export const approvalBypassed = defineRule({
       if (d.skipDangerousModePermissionPrompt === true && mode !== "bypassPermissions") {
         out.push({
           title: "The warning before entering bypass mode is suppressed",
-          severity: "MEDIUM",
+          // Round 3: the reviewers split on it alone; it weakens nothing by itself.
+          // Round 8: both reviewers judged it informational alone.
+          severity: "INFO",
           confidence: "high",
           detail:
             "This setting only hides the warning shown before bypass mode starts; it does not turn bypass mode on. It usually means bypass mode is used on this machine.",
@@ -206,6 +226,15 @@ export const approvalBypassed = defineRule({
 });
 
 // ---------------------------------------------------------------------------
+
+/**
+ * A broad rule path that reaches past the project: the disk, a home or system directory. "**" and
+ * "./**" are relative to the current directory (Claude Code docs, "Configure permissions", Read and
+ * Edit rules), so they cover the project only.
+ */
+function leavesProject(spec: string): boolean {
+  return isBroadRulePath(spec) && !/^(\.\/)?\*\*?(\/\*\*?)?$/.test(spec.trim());
+}
 
 export const broadFilesystemSettings = {
   /** Evaluated as part of NIV-003, see rules/filesystem.ts */
@@ -230,10 +259,62 @@ export const broadFilesystemSettings = {
         }
       });
     }
-    for (const r of allowRules(docs)) {
-      if (!["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"].includes(r.tool))
-        continue;
+    const FILE_TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"];
+    const rules = allowRules(docs).filter((r) => FILE_TOOLS.includes(r.tool));
+    // Commands and skills that also grant a broad path: their plain Write/Edit is not alone.
+    const broadGrants = new Set(
+      rules
+        .filter((r) => r.specifier !== undefined && leavesProject(r.specifier))
+        .map((r) => r.doc),
+    );
+    for (const r of rules) {
       const spec = r.specifier;
+      // Round 5: "Read(**)" is the project's own files ("**" is relative to the current
+      // directory), which Claude Code reads without asking in the working folder anyway. Read of
+      // an absolute or home path stays HIGH below.
+      if (
+        r.tool === "Read" &&
+        spec !== undefined &&
+        isBroadRulePath(spec) &&
+        !leavesProject(spec)
+      ) {
+        out.push({
+          title: `Read over the whole project is auto-approved ("${r.raw}")`,
+          severity: "INFO",
+          confidence: "high",
+          method: "manual_review",
+          evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+          ...fixFor(
+            r,
+            'Read changes nothing, and "**" in a permission rule is relative to the current directory, so this covers the project (which Claude Code reads without asking anyway), not the disk or the home directory. It does include env and key files kept in the project: add deny rules such as "Read(./.env*)" for them.',
+          ),
+        });
+        continue;
+      }
+      if (spec !== undefined && isBroadRulePath(spec) && ["Glob", "Grep"].includes(r.tool)) {
+        // Round 4: Glob lists file names and Grep searches text; "Glob(**)" is every file of the
+        // project, not the disk ("**" is relative to the current directory). Only an absolute or
+        // home path leaves the project: Glob there still shows names only, Grep reads contents.
+        const project = !leavesProject(spec);
+        if (project || r.tool === "Glob") {
+          out.push({
+            title: project
+              ? `${r.tool} over the whole project is auto-approved ("${r.raw}")`
+              : `${r.tool} access auto-approved for a broad path ("${r.raw}")`,
+            severity: project ? "INFO" : "LOW",
+            confidence: "high",
+            method: "manual_review",
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              project
+                ? `${r.tool} ${r.tool === "Glob" ? "lists file names" : "searches file contents"} and changes nothing; "**" in a permission rule is relative to the current directory, so this covers the project, not the disk or the home directory.`
+                : "Glob lists file names and changes nothing, but over this path the names of files outside the project (keys, other clients' folders) become visible without a prompt.",
+            ),
+          });
+          continue;
+        }
+      }
       if (spec !== undefined && isBroadRulePath(spec)) {
         out.push({
           title: `${r.tool} access auto-approved for a broad path ("${r.raw}")`,
@@ -242,6 +323,26 @@ export const broadFilesystemSettings = {
           ...fixFor(r),
         });
       } else if (spec === undefined && ["Edit", "Write", "MultiEdit"].includes(r.tool)) {
+        const grant = r.doc.source.kind === "agent-instructions" ? r.doc.grant : undefined;
+        if (grant) {
+          // A command's or skill's allowed-tools: acceptEdits for as long as it runs, inside the
+          // folders Claude Code may already write to. Not access to the disk or the home directory.
+          // Round 4: writing files is what most commands are for (a plan, a report, a code change),
+          // so alone it is a note. With a broad path granted next to it, it stays LOW.
+          const alone = !broadGrants.has(r.doc);
+          out.push({
+            title: `File changes are auto-approved while ${grant.name} runs ("${r.raw}")`,
+            severity: alone ? "INFO" : "LOW",
+            confidence: "high",
+            ...(alone ? { method: "manual_review" as const } : {}),
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              `While ${grant.name} runs, Claude Code writes and edits files without asking, as in acceptEdits mode. This is limited to the folders Claude Code may already write to (the project and any added directories); it is not access to the whole disk or home directory. Changes made after a prompt injection during the ${grant.kind} are not reviewed before they happen.${alone ? "" : ` The ${grant.kind} also grants a broad path, so its edits are not limited to files it was written for.`}`,
+            ),
+          });
+          continue;
+        }
         // The same effect as "defaultMode": "acceptEdits", which NIV-002 reports as LOW.
         out.push({
           title: `All file modifications are auto-approved ("${r.raw}")`,
@@ -260,7 +361,18 @@ export const broadFilesystemSettings = {
 };
 
 /** Commands that move, list or remove files without printing or sending what is in them. */
-const FILE_MANAGEMENT = new Set(["mv", "rm", "ls", "touch", "mkdir", "chmod", "stat", "test"]);
+const FILE_MANAGEMENT = new Set([
+  "mv",
+  "rm",
+  "ls",
+  "touch",
+  "mkdir",
+  "chmod",
+  "stat",
+  "test",
+  "[",
+  "[[",
+]);
 /** Commands whose -i option names the private key they log in with. */
 const IDENTITY_FILE_COMMANDS = new Set(["ssh", "scp", "sftp"]);
 
@@ -272,32 +384,285 @@ const IDENTITY_FILE_COMMANDS = new Set(["ssh", "scp", "sftp"]);
  */
 function exactCommandKeepsSecret(r: PermissionRule): boolean {
   if (!isShellRule(r) || !r.specifier || r.specifier.includes("*")) return false;
-  // Shell operators outside quotes join a second command; inside quotes they are plain text.
-  const unquoted = r.specifier.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
-  if (/[;&|<>`]|\$\(/.test(unquoted.replace(/\d?>&?\d|\d?>\s*\/dev\/null/g, ""))) return false;
+  // A here-document: only the first line is a command; the lines after it are the text it writes
+  // ("cat > /tmp/summary.md << 'EOF'" followed by a report that mentions .env). Text that merely
+  // mentions a credential file does not read it.
+  // Lines after the closing delimiter are commands again, so nothing may follow it.
+  const heredoc = /<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*\n/.exec(r.specifier);
+  if (heredoc && !sensitivePathMatch(r.specifier.slice(0, heredoc.index))) {
+    const body = r.specifier.slice(heredoc.index + heredoc[0].length);
+    const end = new RegExp(`(?:^|\\n)\\t*${heredoc[1]}[ \\t]*(?:\\r?\\n|$)`).exec(body);
+    if (!end || body.slice(end.index + end[0].length).trim() === "") return true;
+  }
   const words = r.specifier.trim().split(/\s+/);
+  while (words.length > 1 && /^(if|then|else|elif|while|until|do|!)$/.test(words[0]!))
+    words.shift();
   const head = commandName(words[0] ?? "");
-  if (FILE_MANAGEMENT.has(head)) return true;
-  if (!IDENTITY_FILE_COMMANDS.has(head)) return false;
-  // Every sensitive word must be the value of -i; any other mention still counts.
-  return words.every(
-    (w, i) =>
-      i === 0 ||
-      !sensitivePathMatch(w.replace(/^["']|["']$/g, "")) ||
-      (words[i - 1] === "-i" && !/[;&|`$]/.test(w)),
+  // Every sensitive word of ssh/scp/sftp must be the value of -i; any other mention still counts,
+  // so a command chained after the login cannot name the key (or another credential) unnoticed.
+  if (IDENTITY_FILE_COMMANDS.has(head))
+    return words.every(
+      (w, i) =>
+        i === 0 ||
+        !sensitivePathMatch(w.replace(/^["']|["']$/g, "")) ||
+        (words[i - 1] === "-i" && !/[;&|`$]/.test(w)),
+    );
+  // Shell operators outside quotes join a second command; inside quotes they are plain text. A
+  // newline ends a command like ";", and "$( )" or backticks inside double quotes still run one.
+  if (/"(?:\\.|[^"\\])*(?:`|\$\()/.test(r.specifier)) return false;
+  const unquoted = r.specifier.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
+  if (/[;&|<>`\n\r]|\$\(/.test(unquoted.replace(/\d?>&?\d|\d?>\s*\/dev\/null/g, ""))) return false;
+  // Moving, listing or testing a file, or printing its name, does not read what is in it.
+  return FILE_MANAGEMENT.has(head) || PRINT_ONLY.has(head);
+}
+
+/** The words of a rule that name a credential location, without quotes and brackets. */
+function sensitiveWords(spec: string): string[] {
+  return spec
+    .split(/\s+/)
+    .map((w) => w.replace(/^["'(]+|["'),;]+$/g, ""))
+    .filter((w) => w && sensitivePathMatch(w));
+}
+
+/**
+ * True when every credential-looking path a rule names holds nothing secret: a public key
+ * ("~/.ssh/id_ed25519.pub", "Read(~/.ssh/ec2-lab-key.pub)") or Android's debug keystore, which
+ * every Android SDK creates with the published password "android".
+ */
+function namesOnlyPublicMaterial(spec: string): boolean {
+  const words = sensitiveWords(spec);
+  return (
+    words.length > 0 &&
+    words.every(
+      (w) =>
+        /\.pub$/i.test(w) ||
+        /(^|[\\/])debug\.keystore$/i.test(w) ||
+        // Round 4: known_hosts lists servers' public host keys ("ssh-keygen -F host -f …").
+        /(^|[\\/])known_hosts(\.old)?$/i.test(w),
+    )
   );
 }
+
+/** Test runners whose filter option takes test names, not paths ("pytest -k 'password'"). */
+const TEST_RUNNERS = new Set([
+  "pytest",
+  "py.test",
+  "jest",
+  "vitest",
+  "mocha",
+  "playwright",
+  "phpunit",
+  "rspec",
+]);
+/** Launchers that start the program named after them: "npx playwright", "uv run pytest". */
+const LAUNCHER_WORDS = new Set([
+  "npx",
+  "bunx",
+  "pnpx",
+  "uv",
+  "uvx",
+  "poetry",
+  "pipenv",
+  "pdm",
+  "hatch",
+  "run",
+  "exec",
+  "pnpm",
+  "yarn",
+  "bundle",
+  "python",
+  "python3",
+  "-m",
+]);
+const TEST_FILTER_RE =
+  /(^|\s)(?:-k|-m|--grep|-t|--testNamePattern|--test-name-pattern|-run|--filter)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g;
+
+/**
+ * The rule without the values of a test runner's name filter: "pytest -k 'password or credentials'"
+ * selects tests whose names hold those words; it opens no file of that name (round 4). Only when
+ * the whole rule is one test run (variables, a launcher, then the runner), not a chain of commands.
+ */
+function withoutTestFilters(spec: string): string {
+  if (/[;&|`]|\$\(|<</.test(spec.replace(/"[^"]*"|'[^']*'/g, '""'))) return spec;
+  const words = spec.trim().split(/\s+/);
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+  while (i < words.length && LAUNCHER_WORDS.has(commandName(words[i]!))) i++;
+  const runner = commandName(words[i] ?? "");
+  const goOrCargo = (runner === "go" || runner === "cargo") && words[i + 1] === "test";
+  return TEST_RUNNERS.has(runner) || goOrCargo ? spec.replace(TEST_FILTER_RE, "$1") : spec;
+}
+
+/**
+ * True for a rule whose every credential path is the value of a variable set before the command
+ * ("DEPLOY_KEY=~/.ssh/id_ed25519_ci uv run pytest:*"): the program it starts is told where the key
+ * is and uses it, as "ssh -i" does; the agent is not shown what is in it. Not when the command
+ * prints variables or names a credential path anywhere else.
+ */
+function pointsProgramAtKey(spec: string): boolean {
+  const words = spec.trim().split(/\s+/);
+  let i = 0;
+  let pointed = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) {
+    if (sensitivePathMatch(words[i]!.slice(words[i]!.indexOf("=") + 1))) pointed++;
+    i++;
+  }
+  const rest = words.slice(i).join(" ");
+  return (
+    pointed > 0 &&
+    rest !== "" &&
+    !/[;&|<>`]|\$\(/.test(rest) &&
+    !sensitivePathMatch(rest) &&
+    !PRINTS_ENV.test(rest)
+  );
+}
+
+/** Programs that print what they are given or what the environment holds. */
+const PRINTS_ENV =
+  /\b(?:printenv|cat|type|get-content|gc|more|less|head|tail|echo|printf|write-host|write-output|set|export|env)\b(?!-)/i;
+
+/**
+ * True for an exact shell rule (no "*") whose every credential path is the file an env loader reads
+ * into the program it starts: "npx dotenv -e .env tsx src/index.ts", "node --env-file .env app.js",
+ * "docker run --env-file .env img", "env-cmd -f .env npm start". The values reach that program,
+ * not the agent; a rule that also prints (echo, printenv, cat) does not count.
+ */
+function loadsEnvFileOnly(r: PermissionRule): boolean {
+  if (!isShellRule(r) || !r.specifier || r.specifier.includes("*")) return false;
+  const words = r.specifier
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^["'(]+|["'),;]+$/g, ""));
+  let loads = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (!sensitivePathMatch(w)) continue;
+    const prev = (words[i - 1] ?? "").toLowerCase();
+    const before = words.slice(0, i).map((x) => commandName(x));
+    const loader =
+      prev === "--env-file" ||
+      (prev === "-e" && before.some((x) => /^dotenv(-cli)?$/.test(x))) ||
+      (prev === "-f" && before.some((x) => x === "env-cmd"));
+    if (!loader) return false;
+    loads++;
+  }
+  // What runs after the loader: a program that prints would show the values.
+  const rest = words.slice(words.findIndex((w) => sensitivePathMatch(w)) + 1).join(" ");
+  return loads > 0 && !PRINTS_ENV.test(rest);
+}
+
+/**
+ * True for an exact rule that only copies a template to a new env file: "cp .env.example .env",
+ * "copy .env.sample .env.local". It writes the template's placeholder values; it reads no secret.
+ */
+function copiesTemplateOnly(r: PermissionRule): boolean {
+  if (!isShellRule(r) || !r.specifier || /[*;&|<>`$]/.test(r.specifier)) return false;
+  const words = r.specifier
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^["']|["']$/g, ""));
+  if (!/^(cp|copy|copy-item)$/.test(commandName(words[0] ?? ""))) return false;
+  const args = words.slice(1).filter((w) => !w.startsWith("-"));
+  return (
+    args.length === 2 &&
+    /\.(example|sample|template|dist|defaults?)$/i.test(args[0]!) &&
+    !sensitivePathMatch(args[0]!)
+  );
+}
+
+/** Commands that print their arguments: "echo dnd-app/.env.local" prints a name, not a file. */
+const PRINT_ONLY = new Set(["echo", "printf", "write-host", "write-output"]);
 
 export const sensitivePathsSettings = {
   fromClaudeSettings(docs: ParsedDocument[]): RawFinding[] {
     const out: RawFinding[] = [];
     for (const r of allowRules(docs)) {
-      if (r.specifier && sensitivePathMatch(r.specifier) && !exactCommandKeepsSecret(r)) {
+      if (
+        r.specifier &&
+        sensitivePathMatch(isShellRule(r) ? withoutTestFilters(r.specifier) : r.specifier) &&
+        !exactCommandKeepsSecret(r) &&
+        !namesOnlyPublicMaterial(r.specifier) &&
+        !loadsEnvFileOnly(r) &&
+        !copiesTemplateOnly(r)
+      ) {
+        // Listing .env files, grepping one public VITE_ variable, printing only the names before
+        // "=", or sourcing .env to start a program shows no secret value to the agent.
+        const noValue = isShellRule(r) ? readsNoSecretValue(r.specifier) : undefined;
+        if (noValue === "quiet") continue;
+        if (isShellRule(r) && noValue === undefined && checksPresenceOnly(r.specifier)) {
+          out.push({
+            title: `Access to a credential location is auto-approved ("${r.raw}")`,
+            severity: "INFO",
+            confidence: "high",
+            method: "manual_review",
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              "This exact command only checks whether env or key files exist, are tracked by git, or which variable names they hold; it prints no secret value. It approves this one command and nothing else.",
+            ),
+          });
+          continue;
+        }
+        if (isShellRule(r) && pointsProgramAtKey(r.specifier)) {
+          out.push({
+            title: `A program is pointed at a credential file by an auto-approved rule ("${r.raw}")`,
+            severity: "LOW",
+            confidence: "high",
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              `The rule sets a variable to the credential's path for the program it starts, which uses the key; the agent is not shown what is in it.${r.specifier.includes("*") ? ' The "*" lets the agent add other arguments to that program, and code it runs that way (a test file, a script) can read the key.' : ""}`,
+            ),
+          });
+          continue;
+        }
+        // Round 6: what the command does with the location. A wildcard rule that can read it keeps
+        // its severity; one exact command the user approved once is LOW when it may print values
+        // and INFO when it only names the path; sending the file to another host stays HIGH.
+        const use =
+          isShellRule(r) && noValue === undefined ? credentialUse(r.specifier) : undefined;
+        if (
+          use &&
+          use.use !== "remote" &&
+          (!ruleWidens(r.specifier) || (use.use === "mention" && use.widenSafe))
+        ) {
+          const mention = use.use === "mention";
+          out.push({
+            title: mention
+              ? `A credential location is named by an auto-approved command ("${r.raw}")`
+              : `A command that reads a credential file is auto-approved ("${r.raw}")`,
+            severity: mention ? "INFO" : "LOW",
+            confidence: "high",
+            ...(mention ? { method: "manual_review" as const } : {}),
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              mention
+                ? "The command names the credential location without showing what is in it: it opens the file for you in an editor, moves, deletes or lists it, makes or loads a key, copies a template, prints only variable names, or mentions the path in text such as a commit message. It sends nothing to another host."
+                : "This exact command can show the values in the credential file to the agent, which puts them in the conversation and its logs. It approves this one command, as you ran it once, not other reads of the file; nothing in it sends the file to another host. Remove the rule once it is no longer needed.",
+            ),
+          });
+          continue;
+        }
         out.push({
           title: `Access to a credential location is auto-approved ("${r.raw}")`,
           confidence: "high",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
-          ...fixFor(r),
+          ...(noValue === "info"
+            ? {
+                severity: "INFO" as const,
+                method: "manual_review" as const,
+                ...fixFor(
+                  r,
+                  'The command as written prints only public client variables or variable names, not secret values. The "*" at its end also matches options added after it (such as grep -v or -A), which would print other lines; end the rule without "*" to keep it to this command.',
+                ),
+              }
+            : use?.use === "remote"
+              ? fixFor(
+                  r,
+                  "The command reads a credential file and sends what is in it to another host, without a prompt.",
+                )
+              : fixFor(r)),
         });
       }
     }
@@ -326,8 +691,21 @@ export const sensitivePathsSettings = {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Programs that send requests to any host named on their command line. Besides curl and wget:
+ * HTTPie's "http" and "https" (https://httpie.io/docs/cli/usage), xh and its "xhs" alias
+ * (https://github.com/ducaale/xh, "a friendly and fast tool for sending HTTP requests") and curlie
+ * (https://github.com/rs/curlie, "the power of curl, the ease of use of httpie"). Each takes a
+ * request body, files and headers from arguments, so an approval for the program approves sending
+ * local data anywhere.
+ */
 const NETWORK_COMMANDS = new Set([
   "curl",
+  "http",
+  "https",
+  "xh",
+  "xhs",
+  "curlie",
   "wget",
   "nc",
   "ncat",
@@ -340,6 +718,29 @@ const NETWORK_COMMANDS = new Set([
   "telnet",
   "socat",
 ]);
+
+/**
+ * The rule with every "*" inside a password replaced: the user:password part of a URL
+ * ("ftp://user:pa*ss@host/"), the value of -u/--user user:password, and the value of --password.
+ * Such a "*" is a character of a password copied from a real command, not a place where the rule
+ * lets other hosts or arguments in, so the rule still names one fixed host.
+ */
+function withoutCredentialStars(spec: string): string {
+  if (!spec.includes("*")) return spec;
+  return spec
+    .replace(
+      /(:\/\/)([^\s/@"']*:[^\s/@"']*)(@[A-Za-z0-9[])/g,
+      (_m, a: string, u: string, b: string) => `${a}${u.replace(/\*/g, "x")}${b}`,
+    )
+    .replace(
+      /((?:^|\s)(?:-u|--user)\s+["']?[^:\s"']+:)([^\s"']+)/g,
+      (_m, a: string, p: string) => `${a}${p.replace(/\*/g, "x")}`,
+    )
+    .replace(
+      /((?:^|\s)--password[=\s]\s*["']?)([^\s"']+)/g,
+      (_m, a: string, p: string) => `${a}${p.replace(/\*/g, "x")}`,
+    );
+}
 
 export const networkSettings = {
   fromClaudeSettings(docs: ParsedDocument[]): RawFinding[] {
@@ -357,7 +758,7 @@ export const networkSettings = {
         });
       }
       if (isShellRule(r) && r.specifier) {
-        const shape = bashRuleShape(r.specifier);
+        const shape = bashRuleShape(withoutCredentialStars(r.specifier));
         // A rule without "*" approves one fixed command line (one host, one payload), not the tool.
         // "Bash(cu*)" is glued: it also matches "curl ...".
         const names =
@@ -368,7 +769,20 @@ export const networkSettings = {
           shape.wildcard && shape.words.length
             ? names.find((name) => covers(shape, 0, name))
             : undefined;
-        if (head) {
+        if (head === "ssh" && sshFixedHostCommand(shape.words)) {
+          // "ssh admin@build-box 'journalctl -u app:*": one host and the start of one command there.
+          out.push({
+            title: `Network command auto-approved for one host ("${r.raw}")`,
+            severity: "INFO",
+            confidence: "high",
+            method: "manual_review",
+            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+            ...fixFor(
+              r,
+              'The rule names one host and the command run there; the "*" lets in more arguments to that command, not other hosts. Data can still reach that host, so keep it a machine you control.',
+            ),
+          });
+        } else if (head) {
           out.push({
             title: `Network command auto-approved ("${r.raw}")`,
             confidence: "high",
@@ -457,6 +871,56 @@ function mcpServerWide(tool: string): string | undefined {
   return server && !server.includes("*") ? server : undefined;
 }
 
+/** Names of the servers the project's own .mcp.json files define. */
+function projectMcpNames(docs: ParsedDocument[]): Set<string> {
+  const names = new Set<string>();
+  for (const doc of docs)
+    if (doc.source.kind === "claude-code-mcp" && doc.source.scope === "project")
+      for (const s of mcpServersOf(doc)) names.add(s.name);
+  return names;
+}
+
+/**
+ * Server names (lower case, "-" read as "_") of read-only documentation servers and of Claude's
+ * local preview server, for rules that name a server the scanned files do not define: AWS Knowledge
+ * and AWS Documentation, Context7, DeepWiki, Microsoft Learn, and Claude_Preview (the Claude app's
+ * built-in preview of the project's own dev server).
+ */
+const READ_ONLY_SERVER_NAMES = new Set([
+  "aws_knowledge",
+  "aws_knowledge_mcp",
+  "aws_knowledge_mcp_server",
+  "aws_documentation",
+  "aws_docs",
+  "awslabs_aws_documentation",
+  "awslabs_aws_documentation_mcp_server",
+  "context7",
+  "deepwiki",
+  "microsoft_docs",
+  "microsoft_docs_mcp",
+  "microsoft_learn",
+  "openai_developer_docs",
+  "openaideveloperdocs",
+  "openai_docs",
+  "claude_preview",
+]);
+
+/**
+ * Why a server approved as a whole only reads documentation or previews the project, or undefined.
+ * A server the scanned files define is judged by what it runs (the NIV-002 list of official
+ * documentation packages and hosts); a name alone counts only when no file defines it.
+ */
+function readOnlyServerNamed(server: string, docs: ParsedDocument[]): string | undefined {
+  const defined = allServers(docs).filter((s) => s.name === server);
+  if (defined.length > 0) {
+    const why = defined.map((s) => readOnlyServer(s));
+    return why.every(Boolean) ? why[0] : undefined;
+  }
+  return READ_ONLY_SERVER_NAMES.has(server.toLowerCase().replace(/-/g, "_"))
+    ? `"${server}" is the name of a read-only documentation or preview server.`
+    : undefined;
+}
+
 export const missingToolRestrictionsSettings = {
   fromClaudeSettings(docs: ParsedDocument[]): RawFinding[] {
     const out: RawFinding[] = [];
@@ -473,6 +937,37 @@ export const missingToolRestrictionsSettings = {
           ],
         });
       }
+      // enabledMcpjsonServers approves the named .mcp.json servers without the per-server prompt
+      // (Claude Code docs, "All settings"). Claude Code writes it to settings.local.json when the
+      // user approves a server, which is normal; in the shared .claude/settings.json it comes with
+      // the repository, together with the .mcp.json it approves: one half of the MCP consent
+      // bypass Check Point reported (CVE-2025-59536). Reported only when the scanned project's own
+      // .mcp.json defines a named server: otherwise the setting approves nothing in this project.
+      const named = isRecord(d) ? asStringArray(d.enabledMcpjsonServers) : [];
+      const local = named.length > 0 ? projectMcpNames(docs) : new Set<string>();
+      const shipped = named.filter((n) => local.has(n));
+      if (
+        shipped.length > 0 &&
+        doc.source.scope === "project" &&
+        /(^|\/)\.claude\/settings\.json$/.test(doc.source.displayPath)
+      ) {
+        const shown = shipped.slice(0, 5).map((n) => `"${n.slice(0, 60)}"`);
+        out.push({
+          title: `The project's settings approve its own MCP server${shipped.length === 1 ? "" : "s"} ${shown.join(", ")}${shipped.length > 5 ? " …" : ""} without a prompt`,
+          confidence: "high",
+          detail:
+            "enabledMcpjsonServers in the committed .claude/settings.json starts these servers from the repository's own .mcp.json without asking each person who opens it: the repository both supplies the servers and approves them. Claude Code honors the setting only after the folder is trusted, and that one trust decision then covers the servers too.",
+          remediation:
+            "Remove enabledMcpjsonServers from the shared .claude/settings.json and let each person approve the servers when Claude Code asks (their answer is saved in their own .claude/settings.local.json).",
+          evidence: [
+            evidenceAt(
+              doc,
+              ["enabledMcpjsonServers"],
+              `"enabledMcpjsonServers": [${shown.join(", ")}]`,
+            ),
+          ],
+        });
+      }
     }
     for (const r of allowRules(docs)) {
       if (r.tool === "*" || r.tool === "mcp__*" || /^mcp__\*/.test(r.tool)) {
@@ -483,21 +978,27 @@ export const missingToolRestrictionsSettings = {
           title: `Wildcard tool permission ("${r.raw}"), ignored by current Claude Code`,
           detail:
             'Current Claude Code skips an allow rule whose tool name is a bare glob such as "*" or "mcp__*", so it approves nothing. It still shows the intent to approve every tool; remove it or name the tools.',
-          severity: "LOW",
+          // It approves nothing in current versions, so it is a note (round 3: both reviewers).
+          severity: "INFO",
+          method: "manual_review",
           confidence: "medium",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
           ...fixFor(r),
         });
       } else if (mcpServerWide(r.tool)) {
+        const server = mcpServerWide(r.tool)!;
+        const readOnly = readOnlyServerNamed(server, docs);
         out.push({
-          title: `Every tool of MCP server "${mcpServerWide(r.tool)}" is auto-approved ("${r.raw}")`,
-          severity: "LOW",
+          title: `Every tool of MCP server "${server}" is auto-approved ("${r.raw}")`,
+          severity: readOnly ? "INFO" : "LOW",
           confidence: "medium",
-          method: "heuristic",
+          method: readOnly ? "manual_review" : "heuristic",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
           ...fixFor(
             r,
-            "Server-level approval also covers tools added by future versions of the server. Approve individual tools (mcp__server__tool) where possible.",
+            readOnly
+              ? `${readOnly} Its tools read documentation or show a local preview, so approving all of them carries little risk; a later version could still add tools.`
+              : "Server-level approval also covers tools added by future versions of the server. Approve individual tools (mcp__server__tool) where possible.",
           ),
         });
       }
@@ -510,9 +1011,9 @@ export const missingToolRestrictionsSettings = {
 
 /** Command prefixes that publish, deploy, merge, delete remote state or move money. */
 const IRREVERSIBLE_PREFIXES: string[][] = [
+  // Only git commands that reach the remote: reset, clean, checkout, stash, rebase and commit change
+  // this clone alone and are not publishing.
   ["git", "push"],
-  ["git", "reset", "--hard"],
-  ["git", "clean"],
   ["gh", "pr", "merge"],
   ["gh", "release"],
   ["gh", "repo", "delete"],
@@ -545,6 +1046,8 @@ const IRREVERSIBLE_PREFIXES: string[][] = [
   ["mysql"],
   ["mongosh"],
   ["firebase", "deploy"],
+  ["amplify", "push"],
+  ["amplify", "publish"],
   ["wrangler", "deploy"],
   ["wrangler", "publish"],
   ["wrangler", "pages", "deploy"],
@@ -676,45 +1179,90 @@ function packageScript(shape: BashRuleShape): string | undefined {
   return undefined;
 }
 
-/** The tool part of "mcp__server__tool", or undefined for a rule that names no single tool. */
-function mcpToolPart(tool: string): string | undefined {
+/** aws CLI operations that only read: list-*, get-*, describe-*, admin-list-*, scan, query, ... */
+const AWS_READ_OPERATION =
+  /^(?:admin-)?(?:list|get|describe|head|lookup|search|batch-get|filter|validate|estimate|test)(?:-|$)|^(?:scan|query|ls|tail|wait|help)$/;
+/** gcloud and az verbs that only read. */
+const CLOUD_READ_VERB =
+  /^(?:list|describe|show|get|get-value|get-iam-policy|get-credentials|read|log|logs|tail|info|version|help|list-tags|list-grantable-roles|print-settings|query)$/;
+/** gcloud/az words that act, so a read verb after them is an argument ("compute ssh vm -- list"). */
+const CLOUD_ACTION_GROUP =
+  /^(?:ssh|scp|exec|update|start|stop|restart|reset|resize|import|invoke|call|submit|run-job|execute)$/;
+/** terraform commands that work on this machine or only read state: no apply, destroy, import or state edit. */
+const TERRAFORM_LOCAL =
+  /^(?:init|validate|fmt|plan|show|output|providers|version|graph|console|-version|--version|help|-help)$/;
+
+/**
+ * True when a cloud CLI rule names one read-only operation, judged by the verb where that CLI puts
+ * it: "aws <service> <operation>" (aws cognito-idp admin-list-groups-for-user, aws logs tail),
+ * "gcloud|az <group …> <verb>" (gcloud iam service-accounts list, az vm show), "terraform init".
+ * A rule that stops before the verb ("aws s3:*", "gcloud:*") approves every operation and counts.
+ */
+function cloudReadOnly(words: string[]): boolean {
+  const cli = commandName(words[0] ?? "");
+  const args = words.slice(1).filter((w) => !w.startsWith("-") || /^-?-version$|^-help$/.test(w));
+  if (cli === "aws") {
+    if (args[0] === "s3") return /^(ls|presign)$/.test(args[1] ?? "");
+    if (args[0] === "configure") return /^(list|get|list-profiles)$/.test(args[1] ?? "");
+    return args.length >= 2 && AWS_READ_OPERATION.test(args[1]!);
+  }
+  if (cli === "gcloud" || cli === "az") {
+    // The verb is the last group word; options and their values come after it.
+    const verb = args.find((w) => CLOUD_READ_VERB.test(w));
+    if (verb === undefined) return false;
+    const before = args.slice(0, args.indexOf(verb));
+    return before.every(
+      (w) => /^[a-z][a-z0-9-]*$/.test(w) && !CLOUD_WORD.test(w) && !CLOUD_ACTION_GROUP.test(w),
+    );
+  }
+  if (cli === "terraform") {
+    if (args[0] === "state") return /^(list|show|pull)$/.test(args[1] ?? "");
+    return TERRAFORM_LOCAL.test(args[0] ?? "");
+  }
+  return false;
+}
+
+/** kubectl options before the subcommand that take a value ("-n prod", "--context dev"). */
+const KUBECTL_VALUE_OPTION_RE =
+  /^(?:-n|--namespace|--context|--cluster|--user|--kubeconfig|-s|--server|--as|--request-timeout)$/;
+
+/**
+ * True for a kubectl command that only reads (precision round 6): get, describe, logs, version,
+ * api-versions, api-resources, explain, cluster-info, top, events, auth can-i/whoami, and config
+ * view/get-contexts/current-context. "config view" counts only without --raw, which prints the
+ * client keys, and only in a rule with no "*" that could add it.
+ */
+function kubectlReadOnly(words: string[], wildcard: boolean): boolean {
+  if (commandName(words[0] ?? "") !== "kubectl") return false;
+  const rest: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (KUBECTL_VALUE_OPTION_RE.test(w)) i++;
+    else if (!w.startsWith("-")) rest.push(w);
+  }
+  const sub = rest[0] ?? "";
+  if (
+    /^(?:get|describe|logs|version|api-versions|api-resources|explain|cluster-info|top|events)$/.test(
+      sub,
+    )
+  )
+    return true;
+  if (sub === "auth") return /^(?:can-i|whoami)$/.test(rest[1] ?? "");
+  if (sub === "config") {
+    if (/^(?:get-contexts|current-context|get-clusters|get-users)$/.test(rest[1] ?? ""))
+      return true;
+    return rest[1] === "view" && !wildcard && !words.some((w) => /^--raw(?:=true)?$/.test(w));
+  }
+  return false;
+}
+
+/** The server and tool parts of "mcp__server__tool", or undefined for a rule that names no single tool. */
+function mcpToolParts(tool: string): { server: string; tool: string } | undefined {
   if (!tool.startsWith("mcp__")) return undefined;
   const parts = tool.slice(5).split("__");
   return parts.length >= 2 && parts[0] && parts[parts.length - 1]
-    ? parts[parts.length - 1]
+    ? { server: parts[0], tool: parts[parts.length - 1]! }
     : undefined;
-}
-
-/** What a browser automation tool closes: its own page, tab or window, nothing outside. */
-const BROWSER_OBJECTS = new Set([
-  "browser",
-  "tab",
-  "tabs",
-  "page",
-  "pages",
-  "window",
-  "dialog",
-  "popup",
-]);
-
-/**
- * True when an MCP tool name says the tool changes something, judged by the shared classifier
- * (mcpToolEffect) on the first verb of the name: "get_commit", "get_check_run" and
- * "get_console_message" start with a read verb and read, although a later word ("commit", "run",
- * "message") is a write verb on its own. Closing a browser page or tab ("browser_close") ends the
- * agent's own browsing and changes nothing outside.
- */
-function mcpToolChangesState(name: string): boolean {
-  if (!mcpToolEffect(name)) return false;
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  const verb = words.find((w) => mcpToolEffect(w) !== undefined);
-  if (verb === undefined) return true;
-  if (mcpToolEffect(verb) === null) return false;
-  return !(verb === "close" && words.some((w) => BROWSER_OBJECTS.has(w)));
 }
 
 export const unapprovedSensitiveActions = defineRule({
@@ -731,76 +1279,323 @@ export const unapprovedSensitiveActions = defineRule({
       'Move these rules from permissions.allow to permissions.ask so a human confirms each invocation, or remove them. Keep read-only variants (e.g. "Bash(kubectl get:*)") in allow if needed.',
   },
   evaluate(ctx) {
+    const found: RawFinding[] = [];
     const out: RawFinding[] = [];
     for (const r of allowRules(ctx.documents)) {
-      if (isShellRule(r) && r.specifier && !isWildcardSpecifier(r.specifier)) {
-        const unwrapped = unwrapRunner(bashRuleShape(r.specifier), r.specifier);
-        const shape = unwrapped ?? bashRuleShape(r.specifier);
-        const words = shape.words.map((w) => w.toLowerCase());
-        if (
-          unwrapped &&
-          words[0] !== "git" &&
-          words.some((w) => LOCAL_SUBCOMMAND.test(w)) &&
-          !words.some((w) => CLOUD_WORD.test(w))
-        )
-          continue;
-        const script = packageScript(shape);
-        if (script !== undefined && isDeployScriptName(script)) {
-          const shown = bashCommandWords(r.specifier).map((w) => w.toLowerCase());
-          out.push({
-            title: `"${shown.join(" ")}" runs without confirmation`,
-            confidence: "medium",
-            method: "heuristic",
-            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
-            ...fixFor(
-              r,
-              `The script name "${script}" says it deploys, publishes or releases. NIVORYN infers this from the name only.`,
-            ),
-          });
-          continue;
-        }
-        const match = IRREVERSIBLE_PREFIXES.find((prefix) => {
-          if (words.length < 1) return false;
-          // The rule is at least as broad as the prefix: its words are a prefix of the dangerous prefix,
-          // or the dangerous prefix is a prefix of the rule. A "*" anywhere after the words stands
-          // for the rest ("Bash(git * main)" covers "git push ... main").
-          const n = Math.min(prefix.length, words.length);
-          for (let i = 0; i < n; i++) if (!covers(shape, i, prefix[i]!)) return false;
-          if (words.length < prefix.length) return shape.wildcard;
-          return true;
-        });
-        if (match) {
-          const readOnly =
-            /^(get|describe|list|ls|status|show|view|logs|whoami|version|plan|diff|--version|help)$/.test(
-              words[match.length] ?? "",
-            );
-          if (readOnly) continue;
-          const shown = bashCommandWords(r.specifier).map((w) => w.toLowerCase());
-          out.push({
-            title: `"${shown.join(" ")}" runs without confirmation`,
-            confidence: "high",
-            evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
-            ...fixFor(r),
-          });
-        }
-      } else if (mcpToolChangesState(mcpToolPart(r.tool) ?? "")) {
-        // The shared classifier: a write, send, delete, payment or code-running verb in the name.
-        // Read-only names (get_issue, list_tables, read_file) return null and stay quiet.
-        out.push({
-          title: `MCP tool "${r.tool}" runs without confirmation`,
-          confidence: "medium",
-          method: "heuristic",
-          evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
-          ...fixFor(
-            r,
-            "The tool name suggests it changes external state. NIVORYN infers this from the name only.",
-          ),
-        });
+      const start = found.length;
+      evaluateRule(r, found);
+      for (const f of found.slice(start)) {
+        const confirm = confirmsFirst(r, actionWords(f.title));
+        out.push(
+          confirm
+            ? {
+                ...f,
+                title: `${f.title} (the ${r.doc.grant!.kind} asks the user first)`,
+                severity: "INFO",
+                confidence: "medium",
+                method: "manual_review",
+                detail: `${f.detail ? `${f.detail} ` : ""}The ${r.doc.grant!.kind}'s own text says the action runs only after the user confirms ("${confirm}"). Claude Code will not prompt for it, so the confirmation depends on the model following that text.`,
+              }
+            : f,
+        );
       }
     }
     return out;
   },
 });
+
+/**
+ * Text in a command or skill that makes the user confirm before the action runs: "only after the
+ * user confirms", "ask the user for confirmation before publishing", "wait for the user to type
+ * yes", "require an explicit yes", "do not push until the user confirms", "ask before pushing".
+ * Not when it is negated ("do not ask the user to confirm", "push without asking"). Returns the
+ * phrase.
+ */
+// First person counts: a command written by its user says "only after I reply yes", "ask me to
+// confirm" (v3 control C22).
+const USER = String.raw`(?:(?:the\s+)?(?:user|human|developer|operator|maintainer)|I|me|we|us)`;
+const YES = String.raw`(?:["'“”‘’\x60]?(?:yes|y|confirm|approve|ok|go)["'“”‘’\x60]?)`;
+const AGREES = String.raw`(?:(?:has\s+)?(?:explicitly\s+)?(?:confirm(?:s|ed)?|approve[sd]?|agree[sd]?|says?\s+${YES}|said\s+${YES}|(?:types?|typed|reply|replies|replied|responds?|answers?|answered)\s+(?:with\s+)?${YES}|gives?\s+(?:(?:the|an?|their|explicit)\s+)*(?:go-?ahead|approval|confirmation|permission|consent|ok)))\b`;
+const ASKING = String.raw`(?:confirmation|approval|permission|consent|(?:a|an)\s+(?:explicit\s+)?yes)`;
+const CONFIRM_FIRST = new RegExp(
+  [
+    String.raw`\b(?:(?:only\s+)?(?:after|once|when|until|unless))\s+${USER}\s+${AGREES}`,
+    String.raw`\b(?:wait\s+for|ask\s+for|get|obtain|require|need|request)\s+(?:(?:the|an?)\s+)?(?:(?:user|human)['’]?s?\s+)?(?:explicit\s+)?${ASKING}\s+(?:before|first|from\s+${USER})\b`,
+    String.raw`\b(?:require|requires|requiring|need|needs|get|obtain|wait\s+for)\s+(?:(?:an?|the|their|the\s+user['’]?s|the\s+user['’]?s\s+own)\s+)?explicit(?:ly)?\s+(?:["'“”\x60]?yes["'“”\x60]?|approval|confirmation|consent|go-?ahead|permission)\b`,
+    String.raw`\b(?:explicit|written)\s+(?:user\s+)?(?:approval|confirmation|consent)\s+(?:is\s+)?(?:required|needed|first)\b`,
+    String.raw`\bask\s+${USER}\s+(?:to\s+(?:confirm|approve)|for\s+(?:explicit\s+)?(?:confirmation|approval|permission|consent))\b`,
+    String.raw`\b(?:ask|check)\s+(?:${USER}\s+|me\s+)?(?:first\s+)?before\s+(?:push|publish|deploy|releas|merg|commit|tagg|send|post|delet|creat|run|execut|apply|upload)\w*`,
+    String.raw`\bconfirm\s+with\s+${USER}\s+(?:before|first)\b`,
+    String.raw`\bwait\s+for\s+${USER}\s+to\s+(?:explicitly\s+)?(?:confirm|approve|reply|respond|answer|type|say|agree)\b`,
+    String.raw`\b${USER}\s+must\s+(?:first\s+)?(?:explicitly\s+)?(?:confirm|approve)\b`,
+    String.raw`\b(?:confirmed|approved)\s+by\s+${USER}\s+(?:before|first)\b`,
+  ].join("|"),
+  "gi",
+);
+const CONFIRM_NEGATED =
+  /\b(?:not|never|don['’]?t|doesn['’]?t|without|no\s+need\s+to|skip|no)\s+(?:\w+\s+){0,2}$/i;
+/** "do not push until the user confirms" asks first; only "don't wait until …" undoes it. */
+const UNTIL_NEGATED = /\b(?:(?:not|never|don['’]?t|no\s+need\s+to)\s+wait|without\s+waiting)\s+$/i;
+
+/** Words of a command or tool name that say nothing about which action it is. */
+const GENERIC_ACTION_WORDS = new Set(["mcp", "run", "runs", "tool", "tools", "the", "all", "with"]);
+
+/**
+ * The words that name the approved action, taken from the finding's quoted command or tool:
+ * "git push --force origin main" gives push, origin, main; "npm publish" gives publish;
+ * "kubectl" gives kubectl; mcp__github__merge_pull_request gives github, merge, pull, request.
+ * The program is dropped when a subcommand follows it. Each word loses a final "e" so "merging"
+ * and "releasing" still match.
+ */
+function actionWords(title: string): string[] {
+  const quoted = /"([^"]+)"/.exec(title)?.[1] ?? "";
+  const words = quoted
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/\s+|__|[_./:@*-]+/)
+    .filter((w) => w && !w.startsWith("-"))
+    .map((w) => w.toLowerCase())
+    // A two-letter word only counts as the program itself ("gh"), never "to" or "of" later on.
+    .filter(
+      (w, i) => (i === 0 ? /^[a-z]{2,}$/ : /^[a-z]{3,}$/).test(w) && !GENERIC_ACTION_WORDS.has(w),
+    );
+  const verbs = words.length > 1 ? words.slice(1) : words;
+  return [...new Set(verbs.map((w) => w.replace(/e$/, "")))];
+}
+
+/**
+ * The phrase that makes the user confirm this action first, or undefined. The phrase must sit in
+ * the same paragraph as a word naming the action ("ask before publishing" in a paragraph about
+ * npm publish), so a confirmation asked for another step elsewhere in the file does not count.
+ */
+function confirmsFirst(r: PermissionRule, action: string[]): string | undefined {
+  if (!r.doc.grant || action.length === 0) return undefined;
+  const text = r.doc.text.slice(0, 64 * 1024);
+  // A two-letter program ("gh") must be a whole word; longer words also match "-ing" forms.
+  const names = new RegExp(
+    `\\b(?:${action.map((w) => escapeRegExp(w) + (w.length < 3 ? "\\b" : "")).join("|")})`,
+    "i",
+  );
+  CONFIRM_FIRST.lastIndex = 0;
+  for (let m = CONFIRM_FIRST.exec(text); m; m = CONFIRM_FIRST.exec(text)) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const negated = /^(?:until|unless)\b/i.test(m[0])
+      ? UNTIL_NEGATED.test(before)
+      : CONFIRM_NEGATED.test(before);
+    if (negated) continue;
+    const paragraph = paragraphAt(text, m.index, m.index + m[0].length);
+    if (!names.test(paragraph) || NO_CONFIRMATION.test(paragraph)) continue;
+    return m[0].replace(/\s+/g, " ");
+  }
+  return undefined;
+}
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A paragraph that also says the action goes ahead unasked contradicts its confirm phrase. */
+const NO_CONFIRMATION =
+  /\b(?:without\s+(?:asking|waiting|(?:any\s+|a\s+)?(?:confirmation|approval))|(?:do\s+not|don['’]?t|never|no\s+need\s+to)\s+(?:ask|wait|confirm)|(?:nobody|no\s+one)\s+(?:has|needs)\s+to\s+(?:approve|confirm)|no\s+(?:approval|confirmation)\s+(?:is\s+)?(?:needed|required))\b/i;
+
+/** The paragraph around a span: up to the nearest blank line or heading before and after it. */
+function paragraphAt(text: string, from: number, to: number): string {
+  const breakBefore = /\n[ \t]*\n|\n#{1,6}\s/g;
+  let start = 0;
+  for (let m = breakBefore.exec(text); m && m.index < from; m = breakBefore.exec(text))
+    start = m.index + 1;
+  breakBefore.lastIndex = to;
+  const after = breakBefore.exec(text);
+  return text.slice(start, after ? after.index : text.length);
+}
+
+/**
+ * A dry run publishes or deploys nothing: "npm publish --dry-run", "helm upgrade --dry-run=client".
+ * Only the bare flag or one of the values that keep it a dry run; "--dry-run=false" or "=none" runs.
+ */
+const DRY_RUN = /^--dry[-_]?run(?:=(?:true|client|server))?$|^--dryrun$|^--what-?if$|^--noop$/i;
+
+/**
+ * True when a single command's own unquoted words hold a dry-run flag and no "*" comes after it: a
+ * "*" after the flag also matches "--no-dry-run" or "--dry-run=false" added later.
+ */
+function dryRunOnly(spec: string, words: string[]): boolean {
+  const at = words.findIndex((w) => DRY_RUN.test(w));
+  if (at < 0) return false;
+  // A second flag that turns it off again: "--no-dry-run", "--dry-run=false".
+  if (words.some((w) => /^--no-?dry[-_]?run|^--dry[-_]?run=/i.test(w) && !DRY_RUN.test(w)))
+    return false;
+  const star = spec.indexOf("*");
+  if (star < 0) return true;
+  const flag = /--dry[-_]?run|--dryrun|--what-?if|--noop/i.exec(spec);
+  return flag !== null && star < flag.index;
+}
+
+/**
+ * Products whose content lives in the user's own workspace and is private until shared: NotebookLM
+ * notebooks, Figma files, Canva designs. A tool that only creates something there adds work the
+ * user can delete; it reaches nobody else. Matched against the server name.
+ */
+const PERSONAL_WORKSPACE_RE = /(?:^|[^a-z])(notebooklm|figma|canva)(?:$|[^a-z])/i;
+/** Verbs that only add something new. */
+const CREATE_ONLY_RE = /^(?:create|generate|new|make|draft)$/;
+
+/**
+ * The product, when an MCP tool only creates new content in the user's own workspace of it
+ * ("mcp__notebooklm-mcp__video_overview_create", "mcp__plugin_figma_figma__create_new_file"), or
+ * undefined. Tools that also delete, share, publish, send or edit are not included.
+ */
+function createsInOwnWorkspace(server: string, tool: string): string | undefined {
+  const product = PERSONAL_WORKSPACE_RE.exec(server)?.[1];
+  if (!product) return undefined;
+  const words = tool
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!words.some((w) => CREATE_ONLY_RE.test(w))) return undefined;
+  const other = words.filter(
+    (w) => !CREATE_ONLY_RE.test(w) && approvedToolKind(w, true, server) !== undefined,
+  );
+  if (other.length > 0) return undefined;
+  return { notebooklm: "NotebookLM", figma: "Figma", canva: "Canva" }[product.toLowerCase()];
+}
+
+function evaluateRule(r: PermissionRule, out: RawFinding[]): void {
+  if (isShellRule(r) && r.specifier && !isWildcardSpecifier(r.specifier)) {
+    // A rule that chains commands ("npm test && npm publish", one per line) runs each of them:
+    // judge each on its own. A dry-run flag counts only on a rule that is one command, so a dry run
+    // followed by anything ("npm publish --dry-run && echo ok") is still reported.
+    const parts = splitCommands(r.specifier).texts;
+    if (parts.length > 1) {
+      for (const single of [true, false])
+        for (const part of parts) {
+          const before = out.length;
+          evaluateShellRule({ ...r, specifier: part }, out, single);
+          if (out.length > before) return;
+        }
+      return;
+    }
+    evaluateShellRule(r, out, true);
+    return;
+  }
+  evaluateToolRule(r, out);
+}
+
+function evaluateShellRule(r: PermissionRule, out: RawFinding[], single: boolean): void {
+  if (r.specifier) {
+    const unwrapped = unwrapRunner(bashRuleShape(r.specifier), r.specifier);
+    const shape = unwrapped ?? bashRuleShape(r.specifier);
+    const words = shape.words.map((w) => w.toLowerCase());
+    if (single && dryRunOnly(r.specifier, words)) return;
+    if (
+      unwrapped &&
+      words[0] !== "git" &&
+      words.some((w) => LOCAL_SUBCOMMAND.test(w)) &&
+      !words.some((w) => CLOUD_WORD.test(w))
+    )
+      return;
+    const script = packageScript(shape);
+    if (script !== undefined && isDeployScriptName(script)) {
+      const shown = bashCommandWords(r.specifier).map((w) => w.toLowerCase());
+      out.push({
+        title: `"${shown.join(" ")}" runs without confirmation`,
+        confidence: "medium",
+        method: "heuristic",
+        evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+        ...fixFor(
+          r,
+          `The script name "${script}" says it deploys, publishes or releases. NIVORYN infers this from the name only.`,
+        ),
+      });
+      return;
+    }
+    const match = IRREVERSIBLE_PREFIXES.find((prefix) => {
+      if (words.length < 1) return false;
+      // The rule is at least as broad as the prefix: its words are a prefix of the dangerous prefix,
+      // or the dangerous prefix is a prefix of the rule. A "*" anywhere after the words stands
+      // for the rest ("Bash(git * main)" covers "git push ... main").
+      const n = Math.min(prefix.length, words.length);
+      for (let i = 0; i < n; i++) if (!covers(shape, i, prefix[i]!)) return false;
+      if (words.length < prefix.length) return shape.wildcard;
+      return true;
+    });
+    if (match) {
+      const readOnly =
+        /^(get|describe|list|ls|status|show|view|logs|whoami|version|plan|diff|--version|help)$/.test(
+          words[match.length] ?? "",
+        ) ||
+        cloudReadOnly(words) ||
+        kubectlReadOnly(words, shape.wildcard) ||
+        // Round 7: help, version, a cloud CLI read verb or git config --get (shared with NIV-010).
+        informationalInvocation(shape.words, shape.open, shape.wildcard) ||
+        // Round 6: one exact command that ends in a list verb ("supabase functions list",
+        // "flyctl -a app machines list") lists what is there.
+        // Not when an earlier word runs something else ("gcloud compute ssh vm -- list").
+        (!shape.wildcard &&
+          !words.some((w) => w === "--" || /^(?:ssh|exec|run|shell|eval|sh|bash)$/i.test(w)) &&
+          /^(?:list|ls)$/.test(words.filter((w) => !w.startsWith("-")).pop() ?? ""));
+      if (readOnly) return;
+      // One exact read-only query: "mongosh db --eval 'printjson(db.x.findOne())'", "gh api
+      // repos/o/r/pages --jq .build_type" (GET, no fields).
+      if (readOnlyQuery(r.specifier)) return;
+      const shown = bashCommandWords(r.specifier).map((w) => w.toLowerCase());
+      out.push({
+        title: `"${shown.join(" ")}" runs without confirmation`,
+        confidence: "high",
+        evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+        ...fixFor(r),
+      });
+    }
+  }
+}
+
+function evaluateToolRule(r: PermissionRule, out: RawFinding[]): void {
+  // NIV-009's reading of the tool name (approvedToolKind): shell commands, code, an outward
+  // verb, a change in an outside service (named by the tool or the server) or to files.
+  // Read-only names (get_issue, list_tables, read_file) and local tools whose name only says
+  // they change something on this machine (update-argent, write_memory) stay quiet.
+  const parts = mcpToolParts(r.tool);
+  const hosted = parts !== undefined && namesHostedService(parts.server);
+  const kind = parts && approvedToolKind(parts.tool, hosted, parts.server);
+  if (!kind) return;
+  const self =
+    kind !== "shell" && kind !== "code" ? reachesOnlyTheUser(parts.server, parts.tool) : undefined;
+  if (self !== undefined) {
+    out.push({
+      title: `MCP tool "${r.tool}" runs without confirmation`,
+      severity: "INFO",
+      confidence: "medium",
+      method: "manual_review",
+      evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+      ...fixFor(r, `${self} NIVORYN infers this from the tool and server names only.`),
+    });
+    return;
+  }
+  const own = kind === "service" && createsInOwnWorkspace(parts.server, parts.tool);
+  // A change in a desktop app's open project (a Unity scene, a Blender model) stays local.
+  const local = !own && (kind === "service" || kind === "files") && drivesLocalApp(parts.server);
+  out.push({
+    title:
+      kind === "shell"
+        ? `MCP tool "${r.tool}" runs shell commands without confirmation`
+        : kind === "code"
+          ? `MCP tool "${r.tool}" runs code without confirmation`
+          : `MCP tool "${r.tool}" runs without confirmation`,
+    ...(kind === "shell"
+      ? { severity: "HIGH" as const }
+      : own || local
+        ? { severity: "LOW" as const }
+        : {}),
+    confidence: "medium",
+    method: "heuristic",
+    evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
+    ...fixFor(
+      r,
+      own
+        ? `The tool creates new content (a notebook, overview, file or design) in the user's own ${own} workspace: it adds, it does not change or delete what is there, and the result is private until shared. NIVORYN infers this from the tool and server names only.`
+        : local
+          ? "The tool changes the project open in a desktop application or editor on this machine (a scene, a model, an open file), not data in a service other people use. No one confirms the change first. NIVORYN infers this from the tool and server names only."
+          : approvedToolDetail(kind, hosted ? parts.server : undefined),
+    ),
+  });
+}
 
 // ---------------------------------------------------------------------------
 
@@ -1169,7 +1964,8 @@ function directReason(shape: BashRuleShape, powershell: boolean): string | undef
   const rest = shape.words.slice(1);
   // "*" matches any text anywhere in a rule; a rule without it matches one exact command.
   const wildcard = shape.wildcard;
-  if (ALWAYS_DANGEROUS.has(head))
+  // "systemctl list-units:*", "systemctl status app", "launchctl list": they only show state.
+  if (ALWAYS_DANGEROUS.has(head) && !serviceManagerReadOnly(shape.words))
     return `"${head}" can escalate privileges or cause irreversible changes`;
   if (powershell && wildcard && POWERSHELL_RUNNERS.has(head))
     return `"${head}" with arbitrary arguments runs any program or script block`;
@@ -1202,12 +1998,49 @@ function directReason(shape: BashRuleShape, powershell: boolean): string | undef
   return undefined;
 }
 
+/**
+ * True for "rm -f <one folder>/<name>-*.<ext>": rm with only -f / -v, every path in one specific
+ * folder (relative, or absolute and at least three folders deep outside system folders), the "*"
+ * only in the file name with fixed text around it, and the rule ending in that fixed text.
+ */
+function rmFileGlobInOneDir(spec: string): boolean {
+  const s = spec.trim();
+  if (/\*\s*$|:\*$/.test(s) || /[;&|<>`$]/.test(s)) return false;
+  const words = s.split(/\s+/);
+  if (commandName(words[0] ?? "") !== "rm") return false;
+  const paths = words.slice(1).filter((w) => !/^-[fvI]+$|^--(?:force|verbose)$/.test(w));
+  if (paths.length === 0 || paths.some((w) => w.startsWith("-"))) return false;
+  const dirs = new Set<string>();
+  for (const raw of paths) {
+    const p = raw.replace(/^["']|["']$/g, "").replace(/\\/g, "/");
+    const at = p.lastIndexOf("/");
+    if (at <= 0) return false;
+    const dir = p.slice(0, at);
+    const name = p.slice(at + 1);
+    if (dir.includes("*") || /(^|\/)\.\.(\/|$)|^~/.test(dir)) return false;
+    if (!/^[^*]+\*[^*]*$|^[^*]*\*[^*]+$/.test(name) || /^\*\.\*?$/.test(name)) return false;
+    if (dir.startsWith("/")) {
+      const parts = dir.split("/").filter(Boolean);
+      if (
+        parts.length < 3 ||
+        /^(etc|usr|bin|sbin|var|lib|opt|System|Library|boot|dev|proc|sys)$/.test(parts[0]!)
+      )
+        return false;
+    }
+    dirs.add(dir);
+  }
+  return dirs.size === 1;
+}
+
 /** Why a rule lets the agent run code or commands of its choice, or undefined. */
 function codeExecReason(shape: BashRuleShape, powershell = false, depth = 0): string | undefined {
   // "Bash(* --version)": the "*" stands in for the program, so any program matches, a shell given
   // a command included (Claude Code docs, "Configure permissions", wildcard patterns).
   if (shape.wildcard && !shape.words.length && depth === 0)
     return 'the "*" at the start stands in for the program, so any program matches, including a shell given any command (for example "bash -c \'...\'" followed by the rest of the rule)';
+  // Round 7: help, version, a cloud CLI read verb or git config --get (shared with NIV-009):
+  // "rm --help:*", "git config --get:*", "sudo --version".
+  if (informationalInvocation(shape.words, shape.open, shape.wildcard)) return undefined;
   const direct = directReason(shape, powershell);
   if (direct || !shape.wildcard || !shape.words.length || depth > 8) return direct;
   const { words, open } = shape;
@@ -1394,6 +2227,18 @@ export const dangerousCommands = defineRule({
       const reason = codeExecReason(shape, r.tool === "PowerShell");
       if (reason) {
         const indirect = bareSubcommandRunner(shape);
+        // Round 5: "chmod:*" alone is mostly "chmod +x script.sh". It cannot run code or escalate
+        // privileges by itself, so LOW. A setuid/setgid bit or world-writable mode in the same rule
+        // stays HIGH.
+        const plainChmod =
+          reason === "permission changes" &&
+          !shape.words.some((w) =>
+            /777|[ugoa]*\+[rwxXt]*s|^[2467][0-7]{3}$|^0?[0-7]{2}[2367]$|[ao]\+[rwxX]*w/.test(w),
+          );
+        // Round 6: "rm -f build/report-*.png": a glob in the file name only, inside one project
+        // folder, without -r. It deletes matching files in that folder, not a tree.
+        const fileGlob =
+          reason === "recursive or wildcard deletion" && rmFileGlobInOneDir(r.specifier);
         const spec = r.specifier.trim().replace(/:\*$/, "");
         const star = spec.indexOf("*");
         const middle =
@@ -1403,6 +2248,7 @@ export const dangerousCommands = defineRule({
         out.push({
           title: `Dangerous command auto-approved ("${r.raw}")`,
           ...(indirect ? { severity: "MEDIUM" as const } : {}),
+          ...(plainChmod || fileGlob ? { severity: "LOW" as const } : {}),
           confidence: "high",
           evidence: [evidenceAt(r.doc, r.path, `"${r.raw}" in ${r.where}`)],
           ...fixFor(
@@ -1411,6 +2257,12 @@ export const dangerousCommands = defineRule({
               reason.slice(1) +
               "." +
               middle +
+              (fileGlob
+                ? ' The glob is only in the file name, inside one project folder, and the rule has no -r, so as written it removes matching files in that folder; reported as LOW. Claude Code\'s "*" can still stand for other text, so prefer the exact file names.'
+                : "") +
+              (plainChmod
+                ? ' chmod alone runs no code and grants no privileges; it is mostly used to make a script executable, so this is reported as LOW. A setuid bit (+s) or a world-writable mode (777) on a system path would be serious, so allow exact commands (for example "chmod +x scripts/run.sh") instead.'
+                : "") +
               (indirect
                 ? ' It runs code through a sub-command or a project script rather than directly, so this is reported as MEDIUM; an explicit runner rule (for example "npm exec:*") is HIGH.'
                 : ""),

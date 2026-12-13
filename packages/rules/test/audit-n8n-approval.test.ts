@@ -436,10 +436,12 @@ describe("E10: a disabled approval passes items straight through", () => {
   });
 
   it("several actions after it are named in one finding; a write alone is MEDIUM", () => {
+    // A POST to an API: a write whose target NIVORYN cannot see. (A built-in node's row append
+    // is the run's own record and is not an action to gate: precision-n8n-round2.)
     const sheet: Node = {
       name: "Log row",
-      type: "n8n-nodes-base.googleSheets",
-      parameters: { operation: "append" },
+      type: "n8n-nodes-base.httpRequest",
+      parameters: { method: "POST", url: "https://crm.acme.example/api/notes" },
     };
     const f = n8nApprovalGaps([
       wf(

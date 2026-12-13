@@ -1,6 +1,7 @@
 import {
   findingFingerprint,
   isProjectPath,
+  neutralizeText,
   primaryEvidence,
   type BaselineState,
   type Finding,
@@ -85,7 +86,26 @@ export function sarifUri(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
-function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
+/**
+ * Finding evidence names its file with invisible characters shown as <U+XXXX> markers; a SARIF
+ * location must name the real file. Each project source's real path, by its shown form (a shown
+ * form two files share is left out: the location then keeps the shown form).
+ */
+function realPaths(scan: ScanResult): Map<string, string> {
+  const map = new Map<string, string>();
+  const shared = new Set<string>();
+  for (const s of scan.sources) {
+    if (!isProjectPath(s.displayPath)) continue;
+    const shown = neutralizeText(s.displayPath);
+    if (shown === s.displayPath) continue;
+    if (map.has(shown) && map.get(shown) !== s.displayPath) shared.add(shown);
+    map.set(shown, s.displayPath);
+  }
+  for (const k of shared) map.delete(k);
+  return map;
+}
+
+function result(f: Finding, ruleIndex: number, withBaseline: boolean, real: Map<string, string>) {
   // Only called for findings with evidence in a project file, so this is that evidence.
   const ev = primaryEvidence(f)!;
   return {
@@ -100,7 +120,7 @@ function result(f: Finding, ruleIndex: number, withBaseline: boolean) {
     locations: [
       {
         physicalLocation: {
-          artifactLocation: { uri: sarifUri(ev.file), uriBaseId: "%SRCROOT%" },
+          artifactLocation: { uri: sarifUri(real.get(ev.file) ?? ev.file), uriBaseId: "%SRCROOT%" },
           region: { startLine: ev.line ?? 1 },
         },
       },
@@ -141,6 +161,7 @@ export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
     (f) => ruleIndex.has(f.ruleId) && f.evidence.some((e) => isProjectPath(e.file)),
   );
   const outside = findings.length - inProject.length;
+  const real = realPaths(scan);
 
   const notifications: { level: "warning" | "note"; message: { text: string } }[] = [];
   for (const s of scan.sources.filter((src) => src.status !== "parsed")) {
@@ -184,7 +205,7 @@ export function renderSarif(scan: ScanResult, rules: RuleMetadata[]): string {
             toolExecutionNotifications: notifications,
           },
         ],
-        results: inProject.map((f) => result(f, ruleIndex.get(f.ruleId)!, !!scan.baseline)),
+        results: inProject.map((f) => result(f, ruleIndex.get(f.ruleId)!, !!scan.baseline, real)),
         properties: {
           assessmentId: scan.assessmentId,
           complete: scan.complete,

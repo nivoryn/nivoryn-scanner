@@ -329,9 +329,11 @@ describe("n05: Function( in a comment does not make the Code node powerful for N
     wf([hook, { name: "C", type: "n8n-nodes-base.code", parameters: { jsCode } }], ["Hook>C"]);
   const severity = (jsCode: string) => n8nUnauthenticatedTriggers([code(jsCode)])[0]!.severity;
 
-  it("a comment that mentions Function( keeps the webhook finding MEDIUM (var/n05-l3)", () => {
-    expect(severity("// Function(x) is not used here\nreturn [];")).toBe("MEDIUM");
-    expect(severity("/* require('child_' + 'process') */\nreturn [];")).toBe("MEDIUM");
+  // Round 5: a webhook whose route only runs local code (nothing that reaches out, no model, no
+  // stored login) is INFO; the point here is that the comment does not make it HIGH.
+  it("a comment that mentions Function( does not make the webhook finding HIGH (var/n05-l3)", () => {
+    expect(severity("// Function(x) is not used here\nreturn [];")).toBe("INFO");
+    expect(severity("/* require('child_' + 'process') */\nreturn [];")).toBe("INFO");
   });
 
   it("the same spellings in code still make it HIGH", () => {
@@ -341,8 +343,8 @@ describe("n05: Function( in a comment does not make the Code node powerful for N
     expect(severity("const cp = require('child_' + 'process');\nreturn [];")).toBe("HIGH");
   });
 
-  it("negative: a name ending in Function and a quoted word stay MEDIUM", () => {
-    expect(severity("const x = myFunction(1);\nreturn [];")).toBe("MEDIUM");
-    expect(severity("const s = 'Function(';\nreturn [];")).toBe("MEDIUM");
+  it("negative: a name ending in Function and a quoted word do not make it HIGH", () => {
+    expect(severity("const x = myFunction(1);\nreturn [];")).toBe("INFO");
+    expect(severity("const s = 'Function(';\nreturn [];")).toBe("INFO");
   });
 });

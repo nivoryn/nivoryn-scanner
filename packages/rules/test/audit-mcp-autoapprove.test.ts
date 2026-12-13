@@ -59,16 +59,27 @@ describe("tool names", () => {
     "slack_post_message",
     "transfer_funds",
     "run_shell",
-    // No known verb, but the name still says it: a noun for running code, an un-/re- verb.
+    // No known verb, but the name still says it: a noun for running code, an un- verb.
     "code_execution",
     "python_interpreter",
     "unpublishDocumentation",
-    "ast_grep_rewrite",
   ])("%s is reported", (tool) => {
+    // Shell and code tools say so in the title (precision round 2).
     expect(approved([tool])).toEqual([
-      `MCP tool "s.${tool}" runs without confirmation (alwaysAllow)`,
+      expect.stringMatching(
+        new RegExp(
+          `^MCP tool "s\\.${tool}" runs (shell commands |code )?without confirmation \\(alwaysAllow\\)$`,
+        ),
+      ),
     ]);
     expect(approved([tool], "autoApprove")).toHaveLength(1);
+  });
+
+  it("names shell and code tools in the title", () => {
+    expect(approved(["run_shell", "code_execution"])).toEqual([
+      'MCP tool "s.run_shell" runs shell commands without confirmation (alwaysAllow)',
+      'MCP tool "s.code_execution" runs code without confirmation (alwaysAllow)',
+    ]);
   });
 
   it.each([
@@ -88,6 +99,8 @@ describe("tool names", () => {
     "retrieve_skill",
     "review_changes",
     "unique_values",
+    // A local rewrite names no outside service, file, code or shell (precision round 2).
+    "ast_grep_rewrite",
   ])("%s is quiet", (tool) => {
     expect(approved([tool])).toEqual([]);
   });

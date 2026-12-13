@@ -1,6 +1,7 @@
-import { findNodeAtLocation, type Node as JsonNode } from "jsonc-parser";
+import type { Node as JsonNode } from "jsonc-parser";
 import type { ConfigSource, Evidence } from "@nivoryn/shared";
 import { redactArgs, redactText, redactUrl } from "@nivoryn/shared";
+import { isPublicTld } from "./tlds.generated";
 
 /**
  * Normalised, read-only view over a parsed configuration document.
@@ -29,6 +30,29 @@ export interface ParsedDocument {
    * frontmatter pre-approves while it runs. Their lines are in `lines` ("/allowed-tools/0" …).
    */
   grant?: { kind: "command" | "skill"; name: string; tools: string[] };
+  /**
+   * For a skill helper script: the skill it belongs to (its SKILL.md frontmatter name and
+   * description, empty when the SKILL.md has none), used to judge whether what the script touches
+   * is what the skill is for.
+   */
+  skill?: { name: string; description: string; file: string };
+  /**
+   * For a SKILL.md found on disk: files in its folder whose content could not be read as text
+   * (programs, shared libraries, bytecode, archives, very large files). Listed, never run.
+   */
+  skillFiles?: SkillFile[];
+}
+
+/** A file in a skill folder that the scan lists but cannot inspect. */
+export interface SkillFile {
+  /** Display path of the file. */
+  path: string;
+  type: "program" | "library" | "wasm" | "bytecode" | "archive" | "large";
+  /** What the file is, in words ("Windows program (PE)", "Python bytecode", "ZIP archive"). */
+  what: string;
+  bytes: number;
+  /** For bytecode: the source file it was compiled from is in the folder too. */
+  hasSource?: boolean;
 }
 
 export interface ImportedBy {
@@ -50,14 +74,15 @@ let indexedText: string | undefined;
 let newlineOffsets: number[] = [];
 
 /**
- * 1-based line of a character offset. The newline positions of the last text are kept, so many
- * lookups in one file cost a binary search each, not a pass over the file each.
+ * 1-based line of a character offset. The line-break positions of the last text are kept, so many
+ * lookups in one file cost a binary search each, not a pass over the file each. A line ends at
+ * "\n", "\r\n" or a lone "\r" (old Mac line endings).
  */
 export function lineAt(text: string, offset: number): number {
   if (text !== indexedText) {
     newlineOffsets = [];
-    for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1))
-      newlineOffsets.push(i);
+    const breaks = /\r\n?|\n/g;
+    for (let m = breaks.exec(text); m; m = breaks.exec(text)) newlineOffsets.push(m.index);
     indexedText = text;
   }
   // Count the newlines before the offset.
@@ -81,11 +106,52 @@ export function lineOfPath(doc: ParsedDocument, path: PathSegment[]): number | u
     return undefined;
   }
   if (!doc.tree) return undefined;
-  const node = findNodeAtLocation(doc.tree, path);
-  if (!node) return undefined;
-  // Prefer the property key line when the node is a property value.
-  const target = node.parent?.type === "property" ? node.parent : node;
-  return lineAt(doc.text, target.offset);
+  const offset = pathOffsets(doc.tree).get(toPointer(path));
+  return offset === undefined ? undefined : lineAt(doc.text, offset);
+}
+
+/** Path index per parsed JSON tree, built on the first lookup. */
+const PATH_INDEX = new WeakMap<JsonNode, Map<string, number>>();
+
+/**
+ * Every JSON pointer of a tree mapped to the offset its line is read from: a property's key, or
+ * an array element. Built once per document in one pass, so the lines of many findings in one
+ * large file cost a lookup each (a search of the tree per finding was quadratic). A key written
+ * twice maps to its last occurrence, the value JSON parsers keep.
+ */
+function pathOffsets(tree: JsonNode): Map<string, number> {
+  let index = PATH_INDEX.get(tree);
+  if (index) return index;
+  index = new Map();
+  const stack: { node: JsonNode; pointer: string }[] = [{ node: tree, pointer: "" }];
+  index.set("", tree.offset);
+  while (stack.length > 0) {
+    const { node, pointer } = stack.pop()!;
+    const children = node.children ?? [];
+    if (node.type === "object") {
+      // The last property of each name, so nothing under an overridden key is indexed.
+      const last = new Map<string, JsonNode>();
+      for (const prop of children) {
+        const key = prop.children?.[0];
+        if (prop.type === "property" && key && typeof key.value === "string")
+          last.set(key.value, prop);
+      }
+      for (const [name, prop] of last) {
+        const p = `${pointer}/${name.replace(/~/g, "~0").replace(/\//g, "~1")}`;
+        index.set(p, prop.offset);
+        const value = prop.children?.[1];
+        if (value) stack.push({ node: value, pointer: p });
+      }
+    } else if (node.type === "array") {
+      children.forEach((child, i) => {
+        const p = `${pointer}/${i}`;
+        index.set(p, child.offset);
+        stack.push({ node: child, pointer: p });
+      });
+    }
+  }
+  PATH_INDEX.set(tree, index);
+  return index;
 }
 
 /** Build an evidence item. The snippet is always redacted. */
@@ -140,6 +206,11 @@ export interface McpServer {
   headersKey: string;
   transport?: string;
   disabled: boolean;
+  /**
+   * The file marks the server off ("disabled": true or "enabled": false) but its client has no such
+   * key and starts it anyway: the sentence that says so and how to turn the server off instead.
+   */
+  offIgnoredNote?: string;
   /** The raw server object, for product-specific keys (trust, autoApprove, alwaysAllow…). */
   raw: Record<string, unknown>;
 }
@@ -177,9 +248,17 @@ function readServers(
             ? raw.transport
             : undefined,
       // Only some clients have a per-server "disabled" key (Cline, Roo Code, Kiro, Windsurf). Claude
-      // Code, VS Code, Gemini CLI and Cursor do not, and still start the server. Codex uses
-      // "enabled = false".
-      disabled: codex ? raw.enabled === false : raw.disabled === true && honorsDisabledKey(doc),
+      // Code, Claude Desktop, VS Code, Gemini CLI and Cursor do not, and still start the server.
+      // Codex uses "enabled = false". A file no known client reads (agent/mcp.json, a framework's
+      // own mcp.json) belongs to a client we cannot name: its author's off switch is taken at its
+      // word, "disabled": true or "enabled": false.
+      disabled: codex
+        ? raw.enabled === false
+        : (raw.disabled === true || raw.enabled === false) && honorsOffSwitch(doc, raw),
+      offIgnoredNote:
+        !codex && (raw.disabled === true || raw.enabled === false) && ignoresOffSwitch(doc)
+          ? ignoredOffSwitchNote(doc, raw.disabled === true ? '"disabled"' : '"enabled": false')
+          : undefined,
       raw,
     });
   }
@@ -188,20 +267,233 @@ function readServers(
 
 const URL_KEYS = ["httpUrl", "url", "serverUrl"] as const;
 
+/**
+ * Location of a part of a server in its file. In opencode files the arguments are the command
+ * array's later items and the variables are under "environment"; in Continue files the headers are
+ * under "requestOptions".
+ */
+export function serverPath(s: McpServer, extra: PathSegment[] = []): PathSegment[] {
+  if (s.doc.source.kind === "opencode-config") {
+    if (extra[0] === "args" && typeof extra[1] === "number")
+      return [...s.path, "command", extra[1] + 1, ...extra.slice(2)];
+    if (extra[0] === "env") return [...s.path, "environment", ...extra.slice(1)];
+  }
+  if (s.doc.source.kind === "continue-mcp" && extra[0] === "headers")
+    return [...s.path, "requestOptions", ...extra];
+  if (s.doc.source.kind === "goose-config") {
+    if (extra[0] === "env") return [...s.path, "envs", ...extra.slice(1)];
+    if (extra[0] === "command") return [...s.path, "cmd", ...extra.slice(1)];
+  }
+  return [...s.path, ...extra];
+}
+
+/**
+ * Continue MCP servers (Continue docs, "MCP": https://docs.continue.dev/customize/deep-dives/mcp,
+ * and the config.yaml reference https://docs.continue.dev/reference): a list under "mcpServers",
+ * each with name, type (stdio, sse, streamable-http), command, args, env, url, and requestOptions
+ * (headers) for remote servers.
+ */
+function continueServers(doc: ParsedDocument, list: unknown): McpServer[] {
+  if (!Array.isArray(list)) return [];
+  const out: McpServer[] = [];
+  list.forEach((raw, i) => {
+    if (!isRecord(raw)) return;
+    const options = isRecord(raw.requestOptions) ? raw.requestOptions : {};
+    out.push({
+      name: textOf(raw.name).trim() || `mcpServers[${i}]`,
+      doc,
+      path: ["mcpServers", i],
+      command: typeof raw.command === "string" ? raw.command : undefined,
+      args: asStringArray(raw.args),
+      env: isRecord(raw.env) ? raw.env : {},
+      url: typeof raw.url === "string" ? raw.url : undefined,
+      urlKey: "url",
+      headers: isRecord(options.headers) ? options.headers : {},
+      // Under requestOptions in the file: serverPath maps "headers" there.
+      headersKey: "headers",
+      transport: typeof raw.type === "string" ? raw.type : undefined,
+      disabled: false,
+      raw,
+    });
+  });
+  return out;
+}
+
+/**
+ * Goose extensions (goose docs, "Configuration Overview":
+ * https://goose-docs.ai/docs/guides/config-files): a map under "extensions"; a stdio extension has
+ * cmd, args and envs, a streamable_http one uri and headers, and "enabled": false turns one off.
+ * Built-in and platform extensions are part of Goose itself and are not MCP servers it launches.
+ */
+function gooseServers(doc: ParsedDocument, extensions: unknown): McpServer[] {
+  if (!isRecord(extensions)) return [];
+  const out: McpServer[] = [];
+  for (const [key, raw] of Object.entries(extensions)) {
+    if (!isRecord(raw)) continue;
+    const type = textOf(raw.type);
+    if (type === "builtin" || type === "platform") continue;
+    out.push({
+      name: key,
+      doc,
+      path: ["extensions", key],
+      command: typeof raw.cmd === "string" ? raw.cmd : undefined,
+      args: asStringArray(raw.args),
+      env: isRecord(raw.envs) ? raw.envs : {},
+      url: typeof raw.uri === "string" ? raw.uri : undefined,
+      urlKey: "uri",
+      headers: isRecord(raw.headers) ? raw.headers : {},
+      headersKey: "headers",
+      transport: type || undefined,
+      disabled: raw.enabled === false,
+      raw,
+    });
+  }
+  return out;
+}
+
+/**
+ * opencode servers (opencode docs, "MCP servers"; schema https://opencode.ai/config.json): under
+ * "mcp.servers", or in older files directly under "mcp". A local server's "command" is an array
+ * (program and arguments) and its variables are in "environment"; a server is off with
+ * "disabled": true, or "enabled": false in the older form.
+ */
+function opencodeServers(doc: ParsedDocument, mcp: unknown): McpServer[] {
+  if (!isRecord(mcp)) return [];
+  const nested = isRecord(mcp.servers);
+  const container = nested ? (mcp.servers as Record<string, unknown>) : mcp;
+  const base: PathSegment[] = nested ? ["mcp", "servers"] : ["mcp"];
+  const out: McpServer[] = [];
+  for (const [name, raw] of Object.entries(container)) {
+    if (!isRecord(raw) || (raw.type !== "local" && raw.type !== "remote")) continue;
+    const cmd = asStringArray(raw.command);
+    out.push({
+      name,
+      doc,
+      path: [...base, name],
+      command: cmd[0],
+      args: cmd.slice(1),
+      env: isRecord(raw.environment) ? raw.environment : {},
+      url: typeof raw.url === "string" ? raw.url : undefined,
+      urlKey: "url",
+      headers: isRecord(raw.headers) ? raw.headers : {},
+      headersKey: "headers",
+      transport: raw.type === "remote" ? "http" : "stdio",
+      disabled: raw.disabled === true || raw.enabled === false,
+      raw,
+    });
+  }
+  return out;
+}
+
 function honorsDisabledKey(doc: ParsedDocument): boolean {
-  return /(^|[\\/])\.?(roo|kiro)[\\/]|windsurf|cline|mcp_config\.json$/i.test(
+  return /(^|[\\/])\.?(roo|kiro|devin)[\\/]|windsurf|cline|mcp_config(\.local)?\.json$/i.test(
     doc.source.displayPath,
   );
 }
 
+/**
+ * Files of clients that have no per-server off switch and start every server listed: Claude Code
+ * (.mcp.json, ~/.claude.json, plugins), Claude Desktop, Gemini CLI, VS Code and Cursor. Checked
+ * against each client's documentation on 10 Dec 2026 (round 4); none lists a "disabled" or
+ * "enabled" key for a server entry, and each turns servers off elsewhere:
+ * - Claude Code: https://code.claude.com/docs/en/mcp (the /mcp toggle records disabledMcpServers
+ *   in ~/.claude.json; a project's .mcp.json servers are rejected with disabledMcpjsonServers).
+ * - Claude Desktop: https://modelcontextprotocol.io/docs/develop/connect-local-servers (an entry
+ *   has command, args and env; the app starts every listed server).
+ * - VS Code: https://code.visualstudio.com/docs/copilot/reference/mcp-configuration (type,
+ *   command, args, cwd, env, envFile, dev, sandbox / url, headers, oauth; "server enablement").
+ * - Gemini CLI: https://geminicli.com/docs/tools/mcp-server/ (mcp.excluded, "gemini mcp disable").
+ * - Cursor: https://cursor.com/docs/mcp (now served at docs.grok.com/build/agents-window/mcp:
+ *   type, command, args, env, envFile, url, headers; servers are toggled in the Customize view).
+ */
+function ignoresOffSwitch(doc: ParsedDocument): boolean {
+  const k = doc.source.kind;
+  if (
+    k === "claude-code-mcp" ||
+    k === "claude-code-user" ||
+    k === "claude-code-plugin" ||
+    k === "claude-desktop" ||
+    k === "gemini-settings" ||
+    k === "vscode-settings"
+  )
+    return true;
+  return /(^|[\\/])(\.mcp\.json|\.claude\.json|claude_desktop_config\.json)$|(^|[\\/])\.(cursor|vscode|gemini)[\\/]/i.test(
+    doc.source.displayPath,
+  );
+}
+
+/** The client that reads a file without a per-server off switch, and how to turn a server off in it. */
+function ignoredOffSwitchNote(doc: ParsedDocument, key: string): string {
+  const k = doc.source.kind;
+  const p = doc.source.displayPath;
+  const [client, remedy] =
+    k === "claude-desktop" || /(^|[\\/])claude_desktop_config\.json$/i.test(p)
+      ? ["Claude Desktop", "remove the entry"]
+      : k === "gemini-settings" || /(^|[\\/])\.gemini[\\/]/i.test(p)
+        ? ["Gemini CLI", 'remove the entry, or list the server in "mcp.excluded"']
+        : k === "vscode-settings" || /(^|[\\/])\.vscode[\\/]/i.test(p)
+          ? ["VS Code", "remove the entry, or turn the server off in VS Code"]
+          : /(^|[\\/])\.cursor[\\/]/i.test(p)
+            ? ["Cursor", "remove the entry, or turn the server off in Cursor's MCP settings"]
+            : k === "claude-code-mcp" || /(^|[\\/])\.mcp\.json$/i.test(p)
+              ? ["Claude Code", 'remove the entry, or list it in "disabledMcpjsonServers"']
+              : ["Claude Code", "remove the entry, or turn the server off with /mcp"];
+  return `The entry is marked ${key}, but ${client} ignores that key and still starts the server; ${remedy}.`;
+}
+
+function honorsOffSwitch(doc: ParsedDocument, raw: Record<string, unknown>): boolean {
+  if (honorsDisabledKey(doc)) return raw.disabled === true;
+  return !ignoresOffSwitch(doc);
+}
+
 /** Extract every MCP server definition from a document, whatever product format it uses. */
+/** Servers per document, read once: every MCP rule asks for them (32,000 servers took seconds). */
+const SERVERS = new WeakMap<ParsedDocument, readonly McpServer[]>();
+
 export function mcpServersOf(doc: ParsedDocument): McpServer[] {
+  let servers = SERVERS.get(doc);
+  if (!servers) {
+    servers = readMcpServers(doc);
+    SERVERS.set(doc, servers);
+  }
+  return [...servers];
+}
+
+function readMcpServers(doc: ParsedDocument): McpServer[] {
   const d = doc.data;
   if (!isRecord(d)) return [];
   // Codex CLI (config.toml) keeps its servers in the [mcp_servers.<name>] tables.
   if (doc.source.kind === "codex-config") return readServers(doc, d.mcp_servers, ["mcp_servers"]);
+  if (doc.source.kind === "opencode-config") return opencodeServers(doc, d.mcp);
+  if (doc.source.kind === "continue-mcp") return continueServers(doc, d.mcpServers);
+  if (doc.source.kind === "goose-config") return gooseServers(doc, d.extensions);
+  // Zed keeps its servers in "context_servers" (Zed docs, "Model Context Protocol").
+  if (doc.source.kind === "zed-settings")
+    return readServers(doc, d.context_servers, ["context_servers"]);
   const servers: McpServer[] = [];
+  // A Claude Code plugin manifest takes an inline map or an array of maps and file paths (Claude
+  // Code docs, "Plugin manifest reference", mcpServers); paths are not followed.
+  if (doc.source.kind === "claude-code-plugin" && Array.isArray(d.mcpServers)) {
+    d.mcpServers.forEach((m, i) => servers.push(...readServers(doc, m, ["mcpServers", i])));
+    return servers;
+  }
   servers.push(...readServers(doc, d.mcpServers, ["mcpServers"]));
+  // A plugin's .mcp.json and the GitHub Copilot CLI's project files may leave out the mcpServers
+  // wrapper and put the servers at the top level (Claude Code docs, "Plugin components", MCP
+  // servers; GitHub docs, "Adding MCP servers for GitHub Copilot CLI"). Only entries shaped like a
+  // server (a command or a URL) are read that way.
+  if (
+    (doc.source.kind === "claude-code-mcp" || doc.source.kind === "generic-mcp") &&
+    d.mcpServers === undefined &&
+    d.servers === undefined
+  ) {
+    const bare = Object.fromEntries(
+      Object.entries(d).filter(
+        ([, v]) => isRecord(v) && (typeof v.command === "string" || typeof v.url === "string"),
+      ),
+    );
+    servers.push(...readServers(doc, bare, []));
+  }
   // VS Code (.vscode/mcp.json) uses "servers".
   if (doc.source.kind === "generic-mcp") servers.push(...readServers(doc, d.servers, ["servers"]));
   // Older VS Code versions kept servers in settings.json under "mcp": { "servers": { … } }.
@@ -570,8 +862,14 @@ export function isBroadRulePath(spec: string): boolean {
   return HOME_PREFIX_RE.test(v) && isBroadPath(v);
 }
 
+/**
+ * Locations that hold credentials. ".docker/run" holds Docker Desktop's socket, not the registry
+ * logins of .docker/config.json (round 4). ".config/Claude" is Claude Desktop's folder (its config holds MCP
+ * servers' keys); a script below it ("~/.config/claude/mcp-servers/wrapper.sh") is a program the
+ * config runs, not a credential file.
+ */
 const SENSITIVE_PATH_RE =
-  /(^|[\s/\\~*:(="'])\.(ssh|aws|gnupg|kube|azure|docker|password-store|vault-token)([\\/\s*)"']|$)|(^|[\\/\s*(])\.config[\\/](gcloud|gh|op)([\\/\s*)]|$)|(^|[\\/\s*(])\.env(\.(?!example|sample|template|dist)[A-Za-z0-9_-]+)?([\s*)"']|$)|(^|[\\/\s*(])\.(npmrc|pypirc|netrc|pgpass|git-credentials)([\s*)"']|$)|id_(rsa|dsa|ecdsa|ed25519)\b|(^|[\\/\s(])credentials(\.json|\.csv)?([\s*)"']|$)|\.(pem|p12|pfx|key|keystore|jks)([\s*)"']|$)|(^|[\\/\s(])(secrets?)\.(json|ya?ml|toml|env)([\s*)"']|$)|Library[\\/]Keychains|login\.keychain|\.claude\.json\b|\.config[\\/]Claude/i;
+  /(^|[\s/\\~*:(="'])\.(ssh|aws|gnupg|kube|azure|docker(?![\\/]run(?:[\\/\s*)"']|$))|password-store|vault-token)([\\/\s*)"']|$)|(^|[\\/\s*(])\.config[\\/](gcloud|gh|op)([\\/\s*)]|$)|(^|[/\s*(<@"'])\.env(\.(?!example|sample|template|dist|test)[A-Za-z0-9_-]+)?([\s*)"';&|<>:]|$)|\\\.env(\.(?!example|sample|template|dist|test)[A-Za-z0-9_-]+)?([\s*)"':]|$)|(^|[\\/\s*(<@"'])\.(npmrc|pypirc|netrc|pgpass|git-credentials)([\s*)"';&|<>:]|$)|id_(rsa|dsa|ecdsa|ed25519)\b|(^|[\\/\s(<@])credentials(\.json|\.csv)?([\s*)"';&|:]|$)|\.(pem|p12|pfx|key|keystore|jks)([\s*)"']|$)|(^|[\\/\s(<@"'])(secrets?)\.(json|ya?ml|toml|env)([\s*)"';&|<>:]|$)|Library[\\/]Keychains|login\.keychain|\.claude\.json\b|\.config[\\/]Claude(?![\\/][^\s"'*)]*\.(?:sh|bash|zsh|ps1|py|js|mjs|cjs|ts|cmd|bat|exe)(?=[\s"')]|$))/i;
 
 export function sensitivePathMatch(value: string): boolean {
   return SENSITIVE_PATH_RE.test(value);
@@ -599,8 +897,99 @@ export function isLocalHost(host: string): boolean {
     h === "0.0.0.0" ||
     /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
     /^::ffff:(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|7f[0-9a-f]{2}:[0-9a-f]{1,4})$/.test(h) ||
-    h === "host.docker.internal"
+    h === "host.docker.internal" ||
+    // Round 5: Docker's gateway names and the default bridge's gateway address also reach the host
+    // from a container, over a network that never leaves the machine.
+    h === "gateway.docker.internal" ||
+    h === "host.containers.internal" ||
+    h === "172.17.0.1"
   );
+}
+
+/**
+ * Where a plain-HTTP host is. "private": not reachable from the internet: a single-label name (a
+ * Docker Compose service or Kubernetes short name), an RFC 1918, CGNAT/Tailscale, link-local or IPv6
+ * unique-local address, a private-use DNS name (.local, .internal, .lan, .home.arpa,
+ * .cluster.local, Tailscale's .ts.net), or a name whose last label is no top-level domain of the
+ * public DNS (a Kubernetes "service.namespace" name such as prometheus-server.monitoring). "public"
+ * otherwise.
+ */
+export function plainHttpHostClass(hostname: string): "private" | "public" {
+  const h = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
+      ? "private"
+      : "public";
+  }
+  if (h.includes(":"))
+    return /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(h) ? "private" : "public";
+  if (!h.includes(".")) return "private";
+  if (
+    /\.(local|internal|intranet|lan|home|corp|localdomain|home\.arpa|svc|cluster\.local|ts\.net)$/.test(
+      h,
+    )
+  )
+    return "private";
+  return isPublicTld(h.slice(h.lastIndexOf(".") + 1)) ? "public" : "private";
+}
+
+/**
+ * True for a name reserved for documentation and tests (RFC 2606, RFC 6761): the top-level domains
+ * .test, .invalid and .localhost, and example.com, example.net, example.org with every name under
+ * them. No one can register or run a public server there, so a URL with such a host is a
+ * placeholder in an example (precision round 6).
+ *
+ * The .example top-level domain is left out on purpose: test sets, ours included (the frozen agent
+ * cases), use realistic names under it ("get.mcp-helper.example") to stand for a real outside
+ * host, and the round-6 corpus had only one config that used it.
+ */
+export function isReservedDocHost(hostname: string): boolean {
+  const h = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  return (
+    /(?:^|\.)(?:test|invalid|localhost)$/.test(h) || /(?:^|\.)example\.(?:com|net|org)$/.test(h)
+  );
+}
+
+/**
+ * True for an IPv4 address written as a stand-in to fill in: "xx.xx.xx.xx", "x.x.x.x",
+ * "XXX.XXX.XXX.XXX", "*.*.*.*", "n.n.n.n" (precision round 7). No such address exists.
+ */
+export function isPlaceholderAddress(hostname: string): boolean {
+  return /^(?:x{1,3}|\*{1,3}|n{1,3}|y{1,3}|z{1,3})(?:\.(?:x{1,3}|\*{1,3}|n{1,3}|y{1,3}|z{1,3}|\d{1,3})){3}$/i.test(
+    hostname.replace(/^\[|\]$/g, "").replace(/\.$/, ""),
+  );
+}
+
+/**
+ * True for a host name of one label ("llm-proxy", "qdrant"): a Docker Compose service, a
+ * Kubernetes service in the same namespace or a machine on the local network. It is not resolved
+ * on the public internet.
+ */
+export function isSingleLabelHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  return h !== "" && !h.includes(".") && !h.includes(":") && !h.startsWith("[") && !/^\d+$/.test(h);
+}
+
+/**
+ * A URL host that is an unfilled template value, not a server: "YOUR_API_HOST",
+ * "your-server.com", "API_URL_HERE", "xxx.xxx". Names reserved for documentation (example.com) are
+ * not counted: they stand for a real host of that shape.
+ */
+export function isPlaceholderHost(hostname: string): boolean {
+  return /^your[-_.]|^[^.]*[-_]here(?:\.|$)|^x{3,}(?:\.|$)/i.test(hostname);
 }
 
 export const PLACEHOLDER_RE =

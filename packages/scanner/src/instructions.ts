@@ -1,5 +1,6 @@
 import type { ConfigSource } from "@nivoryn/shared";
 import type { ImportedBy, ParsedDocument } from "@nivoryn/rules";
+import { keyLine, readYamlFrontmatter, scalarText } from "./frontmatter";
 
 /**
  * The command a Claude Code command or skill file defines, from its path: .claude/commands/a/b.md is
@@ -85,10 +86,45 @@ export interface GrantFrontmatter {
 
 /**
  * The tools a command's or skill's frontmatter pre-approves (allowed-tools: a space- or
- * comma-separated string, a YAML list, a flow list or a block scalar) and its name. Lenient:
- * frontmatter that is missing or not closed grants nothing. Every line is looked at once.
+ * comma-separated string, a YAML list, a flow list or a block scalar) and its name. Frontmatter
+ * that is missing or not closed grants nothing. Read with a YAML parser (any layout a formatter
+ * writes: a flow list over several lines, a quoted key, a continued scalar); frontmatter that is
+ * not valid YAML is read line by line, leniently.
  */
 export function grantFrontmatter(text: string): GrantFrontmatter {
+  const fm = readYamlFrontmatter(text);
+  if (!fm) return grantFrontmatterLines(text);
+  const value = fm.data["allowed-tools"];
+  const rawName = scalarText(fm.data.name);
+  const name = rawName === undefined ? undefined : rawName.trim();
+  if (value === undefined || value === null) return { name, tools: [] };
+  let rules: string[];
+  if (Array.isArray(value)) {
+    const items = value.map((v) => scalarText(v)?.trim() ?? "").filter((v) => v !== "");
+    // A flow list splits at every comma, also inside a rule's parentheses: "[Bash(a, b)]".
+    const balanced = items.every((i) => i.split("(").length === i.split(")").length);
+    rules = balanced ? items : splitToolList(items.join(", "));
+  } else {
+    const v = scalarText(value);
+    if (v === undefined) return grantFrontmatterLines(text);
+    rules = splitToolList(v);
+  }
+  const key = keyLine(fm, "allowed-tools") ?? fm.firstLine;
+  const from = key - fm.firstLine;
+  const tools = rules.map((rule) => {
+    let line = key;
+    for (let i = from; i < fm.lines.length; i++)
+      if (fm.lines[i]!.includes(rule)) {
+        line = fm.firstLine + i;
+        break;
+      }
+    return { rule, line };
+  });
+  return { name, tools, keyLine: key };
+}
+
+/** The line reader: frontmatter that is not valid YAML. Every line is looked at once. */
+function grantFrontmatterLines(text: string): GrantFrontmatter {
   const tools: { rule: string; line: number }[] = [];
   const firstEnd = text.indexOf("\n");
   if ((firstEnd === -1 ? text : text.slice(0, firstEnd)).trim() !== "---") return { tools };

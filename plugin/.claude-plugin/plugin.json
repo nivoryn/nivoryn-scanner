@@ -1,0 +1,14 @@
+{
+  "name": "nivoryn",
+  "displayName": "NIVORYN",
+  "version": "0.2.0",
+  "description": "Scan AI agent, MCP and n8n configuration files for risky permissions with the offline nivoryn CLI, and explain the findings in plain language.",
+  "author": {
+    "name": "NIVORYN",
+    "url": "https://github.com/nivoryn"
+  },
+  "homepage": "https://github.com/nivoryn/nivoryn-scanner/tree/main/plugin",
+  "repository": "https://github.com/nivoryn/nivoryn-scanner",
+  "license": "Apache-2.0",
+  "keywords": ["security", "mcp", "n8n", "claude-code", "agent-permissions", "scanner"]
+}

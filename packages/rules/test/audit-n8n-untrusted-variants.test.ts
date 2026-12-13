@@ -199,16 +199,19 @@ describe("hosts glued to an expression", () => {
       "=https://api.acme.example{{ $json.body.t }}",
       "=http://{{ $json.body.t }}:8080/x",
       "=https://user@{{ $json.body.t }}/x",
+      // The port and the user info are part of the authority too: a port value of
+      // "@evil.example" or a user value of "evil.example#" moves the request to evil.example.
+      // (These two were listed as negatives before the rules bug hunt, item 11.)
+      "=https://api.acme.example:{{ $json.body.port }}/x",
+      "=https://{{ $json.body.user }}@api.acme.example/x",
     ])
       expect(one(url), url).toHaveLength(1);
   });
-  it("negative: the expression is in the path, query, port or user info", () => {
+  it("negative: the expression is in the path, query or fragment", () => {
     for (const url of [
       "=https://api.acme.example/{{ $json.body.t }}",
       "=https://api.acme.example?q={{ $json.body.t }}",
       "=https://api.acme.example#{{ $json.body.t }}",
-      "=https://api.acme.example:{{ $json.body.port }}/x",
-      "=https://{{ $json.body.user }}@api.acme.example/x",
       "=https://api.acme.example/a{{ $json.body.t }}",
     ])
       expect(one(url), url).toEqual([]);

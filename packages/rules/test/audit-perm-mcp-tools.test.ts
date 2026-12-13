@@ -55,7 +55,9 @@ describe("C24: MCP tools that change something", () => {
       "mcp__fs__write_file",
       "mcp__crm__deleteContact",
     ])
-      expect(titles([tool]).join("\n"), tool).toContain(`MCP tool "${tool}" runs without`);
+      expect(titles([tool]).join("\n"), tool).toMatch(
+        new RegExp(`MCP tool "${tool}" runs (shell commands |code )?without`),
+      );
   });
 
   it("keeps read-only and neutral tool names quiet", () => {

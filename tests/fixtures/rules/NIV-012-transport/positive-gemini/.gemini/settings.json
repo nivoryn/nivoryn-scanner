@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "tracker": {
-      "httpUrl": "http://tracker.example.com/mcp"
+      "httpUrl": "http://tracker.acme-tools.com/mcp"
     }
   }
 }

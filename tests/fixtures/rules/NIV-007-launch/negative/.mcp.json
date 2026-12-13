@@ -11,6 +11,13 @@
         "mcp/toolbox:1.4.0"
       ]
     },
+    "wrapped": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "cd /opt/tools && ./server --stdio"
+      ]
+    },
     "direct": {
       "command": "/opt/tools/server",
       "args": [

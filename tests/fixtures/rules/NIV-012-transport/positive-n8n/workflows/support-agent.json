@@ -67,7 +67,10 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "https://crm.example.com/api/contacts"
+        "url": "https://crm.client-api.io/api/contacts",
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
       }
     },
     {

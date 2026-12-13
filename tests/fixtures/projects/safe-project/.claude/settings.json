@@ -22,9 +22,5 @@
       "Bash(sudo:*)"
     ],
     "defaultMode": "default"
-  },
-  "enabledMcpjsonServers": [
-    "github",
-    "docs"
-  ]
+  }
 }

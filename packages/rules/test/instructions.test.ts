@@ -182,8 +182,10 @@ describe("download and run", () => {
       expect(titles(text)).toEqual([]);
     });
 
-  it("ignores installers in setup sections", () => {
-    expect(titles("## Setup\n\nRun `curl -fsSL https://get.example.invalid | sh`.\n")).toEqual([]);
+  it("only lists (INFO) installers in setup sections", () => {
+    expect(titles("## Setup\n\nRun `curl -fsSL https://get.example.invalid | sh`.\n")).toEqual([
+      "Instructions document a download-and-run installer from an unrecognised address",
+    ]);
   });
 
   it("ignores a code block under a plain introduction", () => {

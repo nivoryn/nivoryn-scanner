@@ -3,13 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUILTIN_RULES } from "@nivoryn/rules";
 import {
+  CONFIG_DIRS,
   INSTRUCTION_DIRS,
   INSTRUCTION_FILES,
   MAX_FILES_PER_INSTRUCTION_DIR,
   PROJECT_CANDIDATES,
   SKILL_DIRS,
+  USER_SKILL_DIRS,
 } from "../src/candidates";
-import { N8N_DIRS, N8N_FOLDER_MAX_FILES, userCandidates } from "../src/discovery";
+import { N8N_DIRS, N8N_FOLDER_MAX_FILES, USER_CONFIG_DIRS, userCandidates } from "../src/discovery";
 
 const ROOT = join(__dirname, "../../..");
 // The public scanner repository holds only README.md of these; the private repository (the one with
@@ -38,12 +40,17 @@ function expectedLocations(): string[] {
     ...INSTRUCTION_DIRS.map((d) => `${d.dir}/`),
     ...SKILL_DIRS.map((d) => `${d}/*/SKILL.md`),
     ...N8N_DIRS.map((d) => `${d}/`),
+    ...CONFIG_DIRS.map((d) => `${d.dir}/`),
+    ...USER_CONFIG_DIRS.map((d) => `~/${d.dir}/`),
+    ".devcontainer/*/devcontainer.json",
+    "~/.codex/<name>.config.toml",
+    "~/.claude/plugins/cache/",
     "~/.claude/agents/*.md",
     "~/.claude/CLAUDE.md",
     "~/.codex/AGENTS.md",
     "~/.gemini/GEMINI.md",
     "~/.claude/commands/*.md",
-    "~/.claude/skills/*/SKILL.md",
+    ...USER_SKILL_DIRS.map((d) => `~/${d}/*/SKILL.md`),
   ];
   for (const c of userCandidates(home, "linux", {})) {
     const p = c.absPath;

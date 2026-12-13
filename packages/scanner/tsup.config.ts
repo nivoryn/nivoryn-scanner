@@ -16,7 +16,7 @@ export default defineConfig({
   // nivoryn@x.y.z then runs exactly the code that was tested and published, with no dependency
   // resolved at install time (no version ranges, nothing to substitute). Licenses of the bundled
   // libraries: THIRD_PARTY_LICENSES.md.
-  noExternal: [/^@nivoryn\/(?!team$)/, "commander", "jsonc-parser", "picocolors", "zod"],
+  noExternal: [/^@nivoryn\/(?!team$)/, "commander", "js-yaml", "jsonc-parser", "picocolors", "zod"],
   // NIVORYN Team is a separately licensed package: loaded at run time when installed, never bundled.
   external: ["playwright-core", "playwright", "@nivoryn/team"],
   define: { __NIVORYN_VERSION__: JSON.stringify(pkg.version) },

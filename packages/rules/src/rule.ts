@@ -14,6 +14,11 @@ export interface RawFinding {
   confidence: Confidence;
   method?: DetectionMethod;
   evidence: Evidence[];
+  /**
+   * Replaces the rule description for this finding, when the rule's general claim does not hold
+   * for it (an MCP shell server the client still confirms is not "pre-approved").
+   */
+  description?: string;
   /** Optional extra explanation appended to the rule description. */
   detail?: string;
   /** How to fix this finding, when the rule's general advice names another product's settings. */

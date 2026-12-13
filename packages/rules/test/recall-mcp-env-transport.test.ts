@@ -36,6 +36,18 @@ describe("NIV-004: credential-file env vars set to a literal path", () => {
     ]);
   });
   it.each([
+    ["KUBECONFIG", "/home/dana/.kube/config"],
+    ["AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"],
+    [
+      "GOOGLE_APPLICATION_CREDENTIALS",
+      "/Users/kchen/.config/gcloud/application_default_credentials.json",
+    ],
+  ])("reports %s pointed at the user's own credential store (HIGH)", (key, value) => {
+    expect(
+      findings(env({ [key]: value }), "NIV-004").map((f) => `${f.severity} ${f.title}`),
+    ).toEqual([`HIGH MCP server "s" is pointed at a credential file (${key})`]);
+  });
+  it.each([
     ["GOOGLE_APPLICATION_CREDENTIALS", "/path/to/service-account.json"],
     ["GOOGLE_APPLICATION_CREDENTIALS", "<path-to-key.json>"],
     ["GOOGLE_APPLICATION_CREDENTIALS", "${HOME}/sa.json"],

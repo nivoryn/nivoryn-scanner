@@ -1,29 +1,33 @@
 import {
   credentialPathSegments,
   detectSecretFormats,
+  detectSecretMatches,
   isSecretLikeKey,
   isVariableReference,
   looksLikeCredential,
   keyWords,
   REDACTED,
-  SECRET_PATTERNS,
   secretMatches,
 } from "@nivoryn/shared";
 import type { RawFinding } from "../rule";
 import {
   evidenceAt,
+  isLocalHost,
   isRecord,
   lineAt,
   mcpServersOf,
+  serverPath,
   PLACEHOLDER_RE,
   textOf,
+  type McpServer,
   type ParsedDocument,
 } from "../model";
 
 interface Classified {
-  severity: "HIGH" | "MEDIUM";
+  // INFO: a public test key or a local test database's password (round 5).
+  severity: "HIGH" | "MEDIUM" | "INFO";
   confidence: "high" | "medium";
-  method: "static" | "heuristic";
+  method: "static" | "heuristic" | "manual_review";
   reason: string;
 }
 
@@ -69,7 +73,14 @@ export function isPlaceholderSecret(value: string): boolean {
     /[a-z]Your[A-Z_-]|YOUR/.test(v) ||
     isEnvVarName(v) || // an environment-variable name, not a value
     /^(api[_-]?key|token|secret|password|pat|access[_-]?token)$/i.test(v) || // the field's own name
+    // Round 6: the field's name run together as the value ("CLIENTSECRET", "CLIENTID", "APIKEY").
+    FIELD_NAME_VALUE_RE.test(v) ||
+    // Round 6: a value masked for display ("APY***…", "sk-****", "ghp_••••1234"): the real key is
+    // not in the file.
+    /\*{3,}|•{3,}|●{3,}/.test(v) ||
     /^__\w+__$/.test(v) || // a marker such as "__schema_init__"
+    // Round 8: an export that was already redacted ("REDACTED", "[REDACTED]", "<redacted>", "***").
+    /^(?:redacted|\[redacted\]|<redacted>|\*{3,})$/i.test(v) ||
     /\s/.test(v) || // prose ("add tavily token"), not a credential
     // Placeholders written in another language or script. Generated credentials are ASCII, so
     // Korean, Japanese, Chinese, Cyrillic, Arabic, Thai or Devanagari text is an instruction, and so
@@ -85,6 +96,10 @@ export function isPlaceholderSecret(value: string): boolean {
     new Set(v).size <= 2
   );
 }
+
+/** Credential field names written as one word, as a value: CLIENTSECRET, CLIENTID, APIKEY, ACCESSTOKEN. */
+const FIELD_NAME_VALUE_RE =
+  /^(?:(?:MY|THE|OAUTH2?|CLIENT|CONSUMER|APP|APPLICATION|API|ACCESS|REFRESH|AUTH|BOT|PRIVATE|SECRET|SIGNING|WEBHOOK|SERVICE|ACCOUNT|PERSONAL|USER|BEARER)_?)*(?:SECRET|ID|KEY|TOKEN|PASSWORD|PASS|SID)$/i;
 
 /** Placeholder words in other languages, as whole parts of a value joined by "_", "-" or ".". */
 const FOREIGN_PLACEHOLDER_RE =
@@ -199,6 +214,130 @@ function embedsReference(v: string): boolean {
   );
 }
 
+/** Passwords that test and tutorial setups use for a local database. */
+const LOCAL_TEST_PASSWORD_RE =
+  /^(?:test|tests|testing|postgres|postgresql|mysql|mariadb|mongo|redis|password|passw0rd|pass|secret|root|admin|dev|local|example|changeme|[a-z]+[-_](?:test|ci|dev|local)|(?:test|ci|dev|local)[-_][a-z-]+)$/i;
+
+/**
+ * A connection string to a database on this machine (localhost, 127.x, ::1) whose password is one
+ * test setups use ("postgres", "test-key-ci"), or whose database is a test one ("app_test") with a
+ * short password: a local test database, not a credential anyone else can use (round 5).
+ */
+function localTestDbPassword(text: string): boolean {
+  const m =
+    /^[a-z][a-z0-9+.-]*:\/\/[^:@/\s]+:([^@/\s]+)@(\[[^\]]+\]|[^:/?#\s]+)(?::\d+)?(?:\/([^?#\s]*))?/i.exec(
+      text.trim(),
+    );
+  if (!m || !isLocalHost(m[2]!)) return false;
+  const password = safeDecode(m[1]!);
+  const db = m[3] ?? "";
+  return (
+    LOCAL_TEST_PASSWORD_RE.test(password) ||
+    // Round 7: one to three characters ("a", "pw", "123") or an obvious placeholder
+    // ("<password>", "xxx", "your_password", "****"): nothing anyone else could use.
+    password.length <= 3 ||
+    LOCAL_PLACEHOLDER_PASSWORD_RE.test(password) ||
+    /_here\b|placeholder|change[-_]?me/i.test(password) ||
+    (/(?:^|[-_])test$/i.test(db) && password.length <= 16)
+  );
+}
+
+/** Placeholders written where a local database's password goes. */
+const LOCAL_PLACEHOLDER_PASSWORD_RE =
+  /^(?:<[^<>]{1,64}>|\[[^[\]]{1,64}\]|\{\{[^{}]{1,64}\}\}|x{3,}|\*{3,}|\.{3,}|(?:your|my|the|db|database)[-_]?(?:db[-_]?)?(?:password|pass|pwd|passwd)|(?:password|pass|pwd)[-_]?here|(?:pass(?:word)?|pwd|secret|test|dev|admin|root|user)\d{1,6}|\d{1,6})$/i;
+
+/**
+ * Connection strings in a command line ("psql postgresql://postgres:postgres@127.0.0.1:54322/x"),
+ * at most 16. Each is "scheme://user:password@host…" up to a blank or quote.
+ */
+const COMMAND_CONNECTION_RE =
+  /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@"'`]{1,256}:[^\s/@"'`]{1,512}@[^\s"'`;|&<>)]{1,512}/gi;
+
+/**
+ * True when a command's credential formats are only connection-string passwords, and every
+ * connection string in it is to a local test database (localTestDbPassword): the Supabase CLI's
+ * local "postgres:postgres@127.0.0.1:54322", "mysql://root:pw@localhost/app_test" (round 7).
+ */
+function localTestConnectionsOnly(text: string, formats: string[]): boolean {
+  if (!formats.every((f) => CONNECTION_FORMATS.has(f))) return false;
+  const found = [...text.matchAll(COMMAND_CONNECTION_RE)].slice(0, 16).map((m) => m[0]);
+  return found.length > 0 && found.every((c) => localTestDbPassword(c));
+}
+const CONNECTION_FORMATS = new Set([
+  "Supabase/Postgres connection string password",
+  "Connection string password",
+  "URL credentials",
+]);
+
+/** An npm package name, scoped, with an optional version or range. */
+const NPM_SPEC_RE =
+  /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9.^~<>=*|+ -]{1,40})?$/;
+
+/** FNV-1a 64-bit (hex) of a string, as in @nivoryn/shared: browser-safe, no Node crypto. */
+function fnv1a64(text: string): string {
+  let h = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(text)) {
+    h ^= BigInt(byte);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h.toString(16).padStart(16, "0");
+}
+
+/**
+ * Hashes (fnv1a64 of the lowercase hex, no 0x) of the private keys of Hardhat's and Anvil's default
+ * accounts #0-#9, derived from the published "test test … junk" mnemonic (addresses 0xf39F…2266 to
+ * 0xa0Ee…9720). Stored hashed so the file does not hold key-shaped text.
+ */
+const PUBLIC_TEST_KEY_HASHES = new Set([
+  "0b89d8abb8cbff84",
+  "95cb4c522e3654a8",
+  "425a29c9b5b28b29",
+  "f89ff8e1b0bb8f64",
+  "682e6668f8d27ba0",
+  "4adc00563d3583f6",
+  "5ecb5bb4b9e7d1cb",
+  "c1b6bc2de8bcdf1d",
+  "0671ee9381eafd13",
+  "d10c8eda077448cf",
+]);
+
+/** True for the private key of a Hardhat/Anvil default account (with or without 0x). */
+export function isPublicTestKey(value: string): boolean {
+  const m = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(value.trim().replace(/^["']|["']$/g, ""));
+  return m !== null && PUBLIC_TEST_KEY_HASHES.has(fnv1a64(m[1]!.toLowerCase()));
+}
+
+/** A Supabase publishable key, alone or after "Bearer ". */
+const SUPABASE_PUBLISHABLE_RE = /^(?:bearer\s+)?sb_publishable_[A-Za-z0-9_-]{8,}$/i;
+
+/**
+ * Filler after a vendor prefix: what is left after up to three prefix words ("ghp_", "sk_live_",
+ * "github_pat_") is a run of one or two characters ("000000…", "xXxX…"), the test isPlaceholderSecret
+ * applies to a whole value. A prefix made the whole value look varied enough to pass it.
+ */
+function fillerToken(token: string): boolean {
+  const body = token.replace(/^(?:[A-Za-z0-9]{1,10}[_-]){1,3}/, "");
+  return body.length >= 8 && new Set(body).size <= 2;
+}
+
+/**
+ * True when every known-format match in the value is a placeholder: a value isPlaceholderSecret
+ * marks, or low-entropy filler after the vendor prefix. Only one-word token matches are judged: a
+ * private key block or a password with blanks always counts.
+ */
+function knownFormatPlaceholder(v: string): boolean {
+  const parts = secretMatches(v);
+  return (
+    parts.length > 0 &&
+    parts.every(
+      (p) =>
+        p.length <= 512 &&
+        /^[A-Za-z0-9_.~+/=:-]+$/.test(p) &&
+        (isPlaceholderSecret(p) || fillerToken(p)),
+    )
+  );
+}
+
 /** Classify a literal value found under a key. Returns undefined if it is not a likely secret. */
 export function classifySecret(key: string, value: unknown): Classified | undefined {
   if (typeof value !== "string") return undefined;
@@ -206,6 +345,29 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
   if (!v || isVariableReference(v) || PLACEHOLDER_RE.test(v)) return undefined;
   // A public blockchain address (an ERC-20 contract, a wallet), not a key.
   if (/^0x[0-9a-fA-F]{40}$/.test(v)) return undefined;
+  // Round 5: an npm package name ("@scope/token-provider", "@scope/name@1.2.3") under a
+  // secret-looking name says which package to load, not a credential.
+  if (NPM_SPEC_RE.test(v)) return undefined;
+  // Round 5: one of the Hardhat/Anvil default accounts. Their keys are derived from a published
+  // mnemonic and printed by every local node; they guard no real funds.
+  if (isPublicTestKey(v))
+    return {
+      severity: "INFO",
+      confidence: "high",
+      method: "manual_review",
+      reason:
+        "a public test key: the private key of a Hardhat/Anvil default development account, published with those tools. Never send real funds to it or use it on a public network",
+    };
+  // Round 5: a short password of a database on this machine ("postgres://postgres:postgres@
+  // localhost:5432/app_test"), as test setups and tutorials write it.
+  if (localTestDbPassword(v))
+    return {
+      severity: "INFO",
+      confidence: "medium",
+      method: "manual_review",
+      reason:
+        "a short password in a connection string to a database on this machine (a local or test setup); use a real secret before the database is reachable from elsewhere",
+    };
   if (keyWords(key).some((w) => /^cookies?$/.test(w)) && cookieSecrets(v).length) {
     return {
       severity: "MEDIUM",
@@ -216,7 +378,21 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
   }
   // Values that embed a variable reference (e.g. "Bearer ${TOKEN}") are references, not literals.
   if (embedsReference(v) && !detectSecretFormats(v).length) return undefined;
+  // Round 8: a Supabase publishable key is designed to be public (it ships in web pages); what it can
+  // reach depends on Row Level Security. Secret keys (sb_secret_) and service-role JWTs are known
+  // formats below and stay HIGH.
+  if (SUPABASE_PUBLISHABLE_RE.test(v))
+    return {
+      severity: "INFO",
+      confidence: "high",
+      method: "manual_review",
+      reason:
+        "a Supabase publishable key (sb_publishable_), which is designed to be public; what it can access depends on Row Level Security policies, so check that every exposed table has RLS enabled",
+    };
   const formats = detectSecretFormats(v);
+  // Round 8: a known format used to skip the placeholder check that every other value gets, so
+  // "ghp_" followed by filler ("ghp_000000…", "ghp_1234567890…") was reported HIGH.
+  if (formats.length && knownFormatPlaceholder(v)) return undefined;
   if (formats.length) {
     return {
       severity: "HIGH",
@@ -268,6 +444,25 @@ export function classifySecret(key: string, value: unknown): Classified | undefi
 }
 
 /** Known credential formats in a command string, ignoring "Bearer <placeholder>" style examples. */
+/**
+ * A password typed after a password option in a command line ("--password S3cret", "--password=S3cret",
+ * "sshpass -p S3cret"). Variables, placeholders and files that hold the password do not count.
+ */
+const PASSWORD_OPTION_RE =
+  /(?:^|[\s(])(?:--(?:password|passwd|pass)(?:=|\s+)|sshpass\s+-p\s*)(["']?)([^\s"'`)|;&]{4,256})\1/gi;
+
+function passwordOptionValues(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.slice(0, 20000).matchAll(PASSWORD_OPTION_RE)) {
+    const v = m[2]!;
+    if (v.startsWith("-") || isVariableReference(v) || PLACEHOLDER_RE.test(v)) continue;
+    if (/^(\.{0,2}\/|~\/|[A-Za-z]:\\)|\.(txt|key|pem|json|env)$/i.test(v)) continue;
+    if (/^(stdin|prompt|ask)$/i.test(v)) continue;
+    out.push(v);
+  }
+  return out;
+}
+
 function literalFormats(text: string): string[] {
   return detectSecretFormats(text).filter((f) => {
     const m = /Bearer\s+(\S+)/i.exec(text);
@@ -331,7 +526,9 @@ function urlSecrets(url: string): string[] {
     const raw = pair.slice(eq + 1);
     const v = safeDecode(raw.replace(/\+/g, " "));
     // Both forms: the encoded one is what other evidence (a shell string) shows.
-    if (classifySecret(safeDecode(pair.slice(0, eq)), v)) out.push(v, raw);
+    // A public test key (round 5) is not reported as a credential here.
+    const c = classifySecret(safeDecode(pair.slice(0, eq)), v);
+    if (c && c.severity !== "INFO") out.push(v, raw);
   }
   out.push(...credentialPathSegments(u));
   return [...new Set(out)];
@@ -355,6 +552,62 @@ export function isCredentialHeaderName(name: string): boolean {
   );
 }
 
+/**
+ * "Bearer github_pat", "Bearer my-token", "Token apiToken": a scheme followed by a short name made
+ * of letters only (words joined by "_" or "-", no digits). Generated tokens mix in digits; this is
+ * the name of the credential that belongs there, left in an example header.
+ */
+export function wordBearer(value: string): boolean {
+  const m = /^(?:bearer|token|basic)\s+([A-Za-z]+(?:[_-][A-Za-z]+)*)$/i.exec(value.trim());
+  return m !== null && m[1]!.length <= 24;
+}
+
+/**
+ * Default passwords that products ship with for a fresh local install (Nuxeo and Liferay
+ * "Administrator", Neo4j "neo4j", MinIO "minioadmin", Elasticsearch "changeme", SQL Server "sa").
+ */
+const VENDOR_DEFAULT_PASSWORD_RE =
+  /^(?:administrator|admin|admin123|password|passw0rd|root|toor|guest|changeme|changeit|neo4j|minioadmin|elastic|rabbitmq|postgres|mysql|sa|test|default|secret)$/i;
+
+/**
+ * True when every URL a server is given (its env values, arguments and url) is on this machine, and
+ * there is at least one: the password then signs in to a local development install.
+ */
+function onlyLocalUrls(s: McpServer): boolean {
+  const texts = [
+    ...Object.values(s.env).filter((v): v is string => typeof v === "string"),
+    ...s.args,
+    ...(s.url ? [s.url] : []),
+  ];
+  let urls = 0;
+  for (const t of texts) {
+    for (const m of t.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`]+/gi)) {
+      let host: string;
+      try {
+        host = new URL(m[0]).hostname;
+      } catch {
+        return false;
+      }
+      if (!isLocalHost(host)) return false;
+      urls++;
+    }
+  }
+  return urls > 0;
+}
+
+/**
+ * A password key whose value is a product's default password, or the same as the user name next to
+ * it ("Administrator" / "Administrator"), for a server whose URLs are all on this machine (round 4).
+ */
+function localDefaultPassword(s: McpServer, key: string, value: unknown): boolean {
+  if (typeof value !== "string" || !isPasswordKey(key)) return false;
+  const v = value.trim();
+  const sameAsUser = Object.entries(s.env).some(
+    ([k, u]) => k !== key && /user(name)?$|login$/i.test(k) && typeof u === "string" && u === v,
+  );
+  return (VENDOR_DEFAULT_PASSWORD_RE.test(v) || sameAsUser) && onlyLocalUrls(s);
+}
+
 export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
 
@@ -366,21 +619,25 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           ? undefined
           : classifySecret(key, value);
       if (c) {
+        const local = localDefaultPassword(s, key, value);
         out.push({
           title: `Literal credential in MCP server "${s.name}" environment (${key})`,
-          severity: c.severity,
+          severity: local ? "INFO" : c.severity,
           confidence: c.confidence,
-          method: c.method,
+          method: local ? "manual_review" : c.method,
           server: s.name,
-          detail: `Value not shown: ${c.reason}.`,
+          detail: local
+            ? `Value not shown: ${c.reason}. It is the product's default password for a local install, and every URL the server is given is on this machine; change it before the instance is reachable from elsewhere.`
+            : `Value not shown: ${c.reason}.`,
           secretValues: secretParts(textOf(value)),
           evidence: [
-            evidenceAt(s.doc, [...s.path, "env", key], `${s.name} env.${key} = ${REDACTED}`),
+            evidenceAt(s.doc, serverPath(s, ["env", key]), `${s.name} env.${key} = ${REDACTED}`),
           ],
         });
       }
     }
     for (const [key, value] of Object.entries(s.headers)) {
+      if (typeof value === "string" && wordBearer(value)) continue;
       const c =
         classifySecret(key, value) ??
         (/^(authorization|x-api-key|api-key|cookie)$/i.test(key) || isCredentialHeaderName(key)
@@ -389,7 +646,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
       if (c) {
         out.push({
           title: `Literal credential in MCP server "${s.name}" headers (${key})`,
-          severity: "HIGH",
+          severity: c.severity === "INFO" ? "INFO" : "HIGH",
           confidence: c.confidence,
           method: c.method,
           server: s.name,
@@ -398,7 +655,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           evidence: [
             evidenceAt(
               s.doc,
-              [...s.path, s.headersKey, key],
+              serverPath(s, [s.headersKey, key]),
               `${s.name} headers.${key} = ${REDACTED}`,
             ),
           ],
@@ -445,7 +702,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
             evidence: [
               evidenceAt(
                 s.doc,
-                [...s.path, "args", i],
+                serverPath(s, ["args", i]),
                 `${s.name} args[${i}] contains credentials (${REDACTED})`,
               ),
             ],
@@ -462,7 +719,7 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
           detail: `Value not shown: ${c.reason}. Command-line arguments are also visible to other local processes.`,
           secretValues: secretParts(literal),
           evidence: [
-            evidenceAt(s.doc, [...s.path, "args", i], `${s.name} args[${i}] = ${REDACTED}`),
+            evidenceAt(s.doc, serverPath(s, ["args", i]), `${s.name} args[${i}] = ${REDACTED}`),
           ],
         });
       }
@@ -523,15 +780,19 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
         rules.forEach((rule, i) => {
           if (typeof rule !== "string") return;
           const formats = literalFormats(rule);
+          const passwords = formats.length ? [] : passwordOptionValues(rule);
+          if (passwords.length) formats.push("Command-line password option");
           if (!formats.length) return;
+          const localTest = localTestConnectionsOnly(rule, formats);
           out.push({
             title: `Credential embedded in a permission rule (${formats.join(", ")})`,
-            severity: "HIGH",
-            confidence: "high",
-            method: "static",
-            detail:
-              "Value not shown. A credential written into a permission rule is stored in plain text in the settings file and is visible to the agent and anyone who can read the repository.",
-            secretValues: secretMatches(rule),
+            severity: localTest ? "INFO" : "HIGH",
+            confidence: localTest ? "medium" : "high",
+            method: localTest ? "manual_review" : "static",
+            detail: localTest
+              ? "Value not shown: a short, default or placeholder password in a connection string to a database on this machine (a local or test setup, such as the Supabase CLI's local database). Use a real secret before the database is reachable from elsewhere."
+              : "Value not shown. A credential written into a permission rule is stored in plain text in the settings file and is visible to the agent and anyone who can read the repository.",
+            secretValues: [...secretMatches(rule), ...passwords],
             evidence: [
               evidenceAt(
                 doc,
@@ -552,13 +813,15 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
             if (!isRecord(h) || typeof h.command !== "string") return;
             const formats = literalFormats(h.command);
             if (!formats.length) return;
+            const localTest = localTestConnectionsOnly(h.command, formats);
             out.push({
               title: `Credential embedded in a ${event} hook command (${formats.join(", ")})`,
-              severity: "HIGH",
-              confidence: "high",
-              method: "static",
-              detail:
-                "Value not shown. A credential written into a hook command is stored in plain text in the settings file and is visible to the agent and anyone who can read the repository.",
+              severity: localTest ? "INFO" : "HIGH",
+              confidence: localTest ? "medium" : "high",
+              method: localTest ? "manual_review" : "static",
+              detail: localTest
+                ? "Value not shown: a short, default or placeholder password in a connection string to a database on this machine (a local or test setup). Use a real secret before the database is reachable from elsewhere."
+                : "Value not shown. A credential written into a hook command is stored in plain text in the settings file and is visible to the agent and anyone who can read the repository.",
               secretValues: secretMatches(h.command),
               evidence: [
                 evidenceAt(
@@ -574,29 +837,25 @@ export function exposedSecrets(docs: ParsedDocument[]): RawFinding[] {
     }
   }
 
-  // Agent definitions (Markdown): known formats only, anywhere in the file.
+  // Agent definitions (Markdown): known formats only, anywhere in the file. Documentation
+  // placeholders ("sk-your-key…", "Bearer xxxx…", "user:password@") are skipped as everywhere else.
   for (const doc of docs) {
     if (doc.source.kind !== "claude-code-agent") continue;
-    for (const { name, pattern, ignore } of SECRET_PATTERNS) {
-      pattern.lastIndex = 0;
-      const m = pattern.exec(doc.text);
-      pattern.lastIndex = 0;
-      if (m && !ignore?.(doc.text, m.index)) {
-        out.push({
-          title: `Credential found in agent definition (${name})`,
-          severity: "HIGH",
-          confidence: "high",
-          method: "static",
-          secretValues: secretMatches(m[0]),
-          evidence: [
-            {
-              file: doc.source.displayPath,
-              line: lineAt(doc.text, m.index),
-              snippet: `${name}: ${REDACTED}`,
-            },
-          ],
-        });
-      }
+    for (const { name, index, match } of detectSecretMatches(doc.text)) {
+      out.push({
+        title: `Credential found in agent definition (${name})`,
+        severity: "HIGH",
+        confidence: "high",
+        method: "static",
+        secretValues: secretMatches(match),
+        evidence: [
+          {
+            file: doc.source.displayPath,
+            line: lineAt(doc.text, index),
+            snippet: `${name}: ${REDACTED}`,
+          },
+        ],
+      });
     }
   }
   return out;

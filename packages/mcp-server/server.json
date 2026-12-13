@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.nivoryn/nivoryn-mcp",
+  "title": "nivoryn",
+  "description": "Offline, read-only scan of AI-agent, MCP and n8n configs for risky permissions and exposed secrets.",
+  "repository": {
+    "url": "https://github.com/nivoryn/nivoryn-scanner",
+    "source": "github",
+    "subfolder": "packages/mcp-server"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "nivoryn-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

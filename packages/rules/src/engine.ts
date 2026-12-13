@@ -9,7 +9,7 @@ import {
   type ScanSummary,
   type Severity,
 } from "@nivoryn/shared";
-import type { ParsedDocument } from "./model";
+import { mcpServersOf, toPointer, type ParsedDocument } from "./model";
 import type { RawFinding, Rule, RuleContext } from "./rule";
 import { BUILTIN_RULES } from "./rules";
 import { standardsOf } from "./standards";
@@ -105,6 +105,44 @@ function evaluateRule(rule: Rule, ctx: RuleContext, applicable: ParsedDocument[]
 
 const fileOf = (r: RawFinding): string => r.evidence[0]?.file ?? "";
 
+/** Rules about what a file holds (a credential, hidden text), not about what a started server does. */
+const CONTENT_RULES = new Set(["NIV-011", "NIV-020", "NIV-023"]);
+
+/**
+ * Round 4: a server its file marks off ("disabled": true) in a client that has no such key
+ * (model.ts, ignoresOffSwitch). The client still starts it, so the finding keeps its severity and
+ * says why the off switch does not count and how to turn the server off.
+ */
+function offServerNotes(documents: ParsedDocument[]): (r: RawFinding) => RawFinding {
+  const off = documents
+    .flatMap((d) => {
+      try {
+        return mcpServersOf(d);
+      } catch {
+        return [];
+      }
+    })
+    .filter((s) => s.offIgnoredNote)
+    .map((s) => ({
+      file: s.doc.source.displayPath,
+      pointer: toPointer(s.path),
+      note: s.offIgnoredNote!,
+    }));
+  if (off.length === 0) return (r) => r;
+  const serverOf = (file: string, pointer: string | undefined) =>
+    pointer === undefined
+      ? undefined
+      : off.find(
+          (o) => o.file === file && (pointer === o.pointer || pointer.startsWith(`${o.pointer}/`)),
+        );
+  return (r) => {
+    const hit =
+      r.evidence.length > 0 ? serverOf(r.evidence[0]!.file, r.evidence[0]!.pointer) : undefined;
+    if (!hit || !r.evidence.every((e) => serverOf(e.file, e.pointer) === hit)) return r;
+    return { ...r, detail: `${r.detail ? `${r.detail} ` : ""}${hit.note}` };
+  };
+}
+
 /** Run rules deterministically. Rules are pure functions of the parsed documents. */
 export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): EngineResult {
   const findings: Finding[] = [];
@@ -125,7 +163,9 @@ export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): Engin
   ].sort((a, b) => b.length - a.length);
   // Redact before shortening, so a cut-off credential cannot slip past a pattern.
   const clean = (text: string): string => neutralizeText(redactText(scrubValues(text, secrets)));
-  for (const { rule, applicable, raw, failed, reason } of evaluated) {
+  const offNote = offServerNotes(ctx.documents);
+  for (const { rule, applicable, raw: found, failed, reason } of evaluated) {
+    const raw = CONTENT_RULES.has(rule.meta.id) ? found : found.map(offNote);
     if (applicable.length === 0) {
       coverage.push({
         ruleId: rule.meta.id,
@@ -184,7 +224,9 @@ export function runRules(ctx: RuleContext, rules: Rule[] = BUILTIN_RULES): Engin
           // Titles and details can embed config text (rule strings, paths): redact them like evidence.
           title: oneLine(clean(r.title)),
           description: clean(
-            r.detail ? `${rule.meta.description} ${r.detail}` : rule.meta.description,
+            r.detail
+              ? `${r.description ?? rule.meta.description} ${r.detail}`
+              : (r.description ?? rule.meta.description),
           ),
           risk: rule.meta.risk,
           // Advice written for one finding may quote the configured value: redact it like evidence.

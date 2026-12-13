@@ -1,5 +1,5 @@
 import type { Finding, ScanResult, Severity, VerificationStatus } from "@nivoryn/shared";
-import { BRAND, SEVERITIES } from "@nivoryn/shared";
+import { BRAND, plainSummary, SEVERITIES } from "@nivoryn/shared";
 import { brandMarkSvg } from "./brand";
 import { buildReportModel, executiveSummary, type ReportModel } from "./model";
 import type { ReviewAnnotations } from "@nivoryn/shared";
@@ -40,6 +40,19 @@ const METHOD_LABEL = {
   heuristic: "Heuristic",
   manual_review: "Requires manual review",
 } as const;
+
+/**
+ * The plain-language summary. A reviewed report is summarised from the reviewed findings (changed
+ * severities, dismissed findings left out); otherwise the scan's own summary is used when present.
+ */
+export function inShort(model: ReportModel): string[] {
+  if (!model.review && model.scan.plainSummary) return model.scan.plainSummary;
+  return plainSummary({
+    findings: model.findings,
+    complete: model.scan.complete,
+    sources: model.scan.sources,
+  });
+}
 
 function sevChip(s: Severity): string {
   return `<span class="sev" style="--c:${SEV_COLOR[s]}">${s}</span>`;
@@ -182,7 +195,7 @@ h2{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--mute
 h3{font-size:17px;margin:8px 0 10px;font-weight:600;letter-spacing:-.005em}
 h4{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 4px;font-weight:600}
 p{margin:0 0 10px}
-.summary-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:32px;align-items:start}
+.in-short{margin:0;padding-left:20px;font-size:17px;line-height:1.6}.summary-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:32px;align-items:start}
 .bar-row{display:grid;grid-template-columns:80px 1fr 28px;align-items:center;gap:10px;margin:6px 0;font-size:12px}
 .bar-label{color:var(--ink2);font-weight:600;letter-spacing:.04em}
 .bar{height:8px;background:#EEECE6;display:block}
@@ -241,6 +254,13 @@ footer.doc{border-top:1px solid var(--line);margin-top:36px;padding:18px 0 40px;
       ? 'This report describes risky patterns detected in agent configuration files. It is not a certification, audit opinion or guarantee of security. Areas that were not evaluated are listed under <a href="#unknown">Not checked</a>.'
       : "<strong>Incomplete scan.</strong> One or more configuration files could not be evaluated (see Scope). Their contents are unknown and must not be treated as safe."
   }</div>
+
+  <section id="in-short">
+    <h2>In short</h2>
+    <ul class="in-short">${inShort(model)
+      .map((s) => `<li>${escapeHtml(s)}</li>`)
+      .join("")}</ul>
+  </section>
 
   <section id="summary">
     <h2>Executive summary</h2>

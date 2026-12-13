@@ -11,3 +11,4 @@ export const BRAND = {
   principle: "An AI may be arbitrarily intelligent, but it must never be arbitrarily authorized.",
 } as const;
 export * from "./text";
+export * from "./plain-summary";

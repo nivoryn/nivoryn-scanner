@@ -55,29 +55,79 @@ function show(s: Setting): string {
   return `${s.path[s.path.length - 1]} = ${JSON.stringify(s.value)}`;
 }
 
+/**
+ * The profile a Codex profile file holds: "deep-review" for ~/.codex/deep-review.config.toml.
+ * Since Codex 0.134.0, `--profile <name>` layers ~/.codex/<name>.config.toml over config.toml;
+ * profile names are letters, digits, hyphens and underscores (Codex docs, "Advanced
+ * configuration", profiles: https://developers.openai.com/codex/config-advanced). config.toml
+ * itself is not a profile file.
+ */
+export function codexProfileFileName(displayPath: string): string | undefined {
+  const m = /(?:^|[\\/])([A-Za-z0-9_-]+)\.config\.toml$/.exec(displayPath);
+  return m ? m[1] : undefined;
+}
+
+/**
+ * The sentence every finding on a legacy [profiles.<name>] table carries. Codex 0.134.0 and later
+ * no longer read [profiles.<name>] from config.toml and no longer support the top-level
+ * `profile = "<name>"` selector (https://developers.openai.com/codex/config-advanced); older
+ * versions still apply both, so the table is still reported, as a note.
+ */
+function legacyProfileNote(name: string, selected: boolean): string {
+  return `This is a legacy [profiles.${name}] table${selected ? ` selected with profile = "${name}"` : ""}: Codex 0.134 and later ignore [profiles.*] tables and the profile selector, so it takes effect only on an older Codex. On a current Codex the profile lives in ~/.codex/${name}.config.toml, which is checked on its own.`;
+}
+
 /** NIV-002: approvals switched off, the sandbox switched off, or both. */
 export function codexApproval(docs: ParsedDocument[]): RawFinding[] {
   const out: RawFinding[] = [];
   for (const doc of codexDocs(docs)) {
     const d = doc.data;
     if (!isRecord(d)) continue;
-    // Profiles only count in the user's own config: Codex ignores them in a project's file.
-    const profiles = doc.source.scope === "user" && isRecord(d.profiles) ? d.profiles : {};
-    const activeName = typeof d.profile === "string" ? d.profile : undefined;
-    const active = activeName !== undefined ? profiles[activeName] : undefined;
-    const activeBase: PathSegment[] = ["profiles", activeName ?? ""];
+    const projectFile =
+      doc.source.scope === "project" &&
+      /(^|[\\/])\.codex[\\/]config\.toml$/.test(doc.source.displayPath);
+    // A profile file (~/.codex/<name>.config.toml) applies only when Codex is started with
+    // --profile <name>: its own keys are judged as an opt-in profile.
+    const profileFile = codexProfileFileName(doc.source.displayPath);
+    const profiles = isRecord(d.profiles) ? d.profiles : {};
+    const selectedName = typeof d.profile === "string" ? d.profile : undefined;
 
+    type Mode = "default" | "profile-file" | "legacy";
     const judge = (
       approval: Setting | undefined,
       sandbox: Setting | undefined,
+      mode: Mode,
       profile: string | undefined,
     ): void => {
       const never = approval?.value === "never";
       const noSandbox = sandbox?.value === NO_SANDBOX;
       if (!never && !noSandbox) return;
-      const suffix = profile === undefined ? "" : ` in profile "${profile}"`;
-      const optIn = profile !== undefined && profile !== activeName;
+      const suffix =
+        mode === "legacy"
+          ? ` in legacy profile "${profile}"`
+          : mode === "profile-file"
+            ? ` in profile "${profile}"`
+            : "";
       const base: Severity = never && noSandbox ? "CRITICAL" : noSandbox ? "HIGH" : "MEDIUM";
+      // Round 5: a profile one has to choose with --profile that keeps the sandbox on
+      // (workspace-write or read-only): commands it runs without asking stay inside the sandbox,
+      // and only when that profile is chosen. Reviewers split evenly on these, so they are notes. A
+      // profile that also turns the sandbox off keeps its finding, one step below the default
+      // configuration. Legacy tables are notes, since current Codex ignores them, except one that
+      // turns the sandbox off: on an older Codex that still reads it, commands chosen by the model
+      // run with the full rights of the user account, so it stays a LOW finding (not in a project's
+      // .codex/config.toml, where Codex never read profiles).
+      const severity: Severity =
+        mode === "legacy"
+          ? noSandbox && !projectFile
+            ? "LOW"
+            : "INFO"
+          : mode === "profile-file"
+            ? never && !noSandbox
+              ? "INFO"
+              : LOWER[base]
+            : base;
+      const readOnly = never && !noSandbox && sandbox?.value === "read-only";
       const evidence = [approval, sandbox]
         .filter((s): s is Setting => !!s && (s.value === "never" || s.value === NO_SANDBOX))
         .map((s) => evidenceAt(doc, s.path, show(s)));
@@ -88,19 +138,27 @@ export function codexApproval(docs: ParsedDocument[]): RawFinding[] {
             : noSandbox
               ? `The Codex sandbox is turned off${suffix} (${NO_SANDBOX})`
               : `Codex never asks for approval${suffix} (approval_policy = "never")`,
-        severity: optIn ? LOWER[base] : base,
+        severity,
         confidence: "high",
+        ...(severity === "INFO" ? { method: "manual_review" as const } : {}),
         detail: [
           never && !noSandbox
-            ? "Commands still run inside the sandbox, which is then the only barrier: check its network and writable-root settings."
+            ? readOnly
+              ? 'Commands still run inside the "read-only" sandbox, which blocks file writes and network access, so a command run without asking can only read.'
+              : "Commands still run inside the sandbox, which is then the only barrier: check its network and writable-root settings."
             : "",
           noSandbox && !never
             ? "Without the sandbox, every command the model is allowed to run has the full rights of the user account."
             : "",
-          optIn ? `It applies when Codex is started with --profile ${profile}.` : "",
-          doc.source.scope === "project"
-            ? "Codex loads a project's .codex/config.toml once the project is marked as trusted."
+          mode === "profile-file"
+            ? `It applies only when Codex is started with --profile ${profile}: Codex 0.134 and later then load this file over ~/.codex/config.toml.`
             : "",
+          mode === "legacy" ? legacyProfileNote(profile ?? "", profile === selectedName) : "",
+          mode === "legacy" && projectFile
+            ? "Codex also ignores profiles in a project's .codex/config.toml; a config.toml with profiles is usually a user config kept in a repository (dotfiles)."
+            : mode !== "legacy" && projectFile
+              ? "Codex loads a project's .codex/config.toml once the project is marked as trusted."
+              : "",
         ]
           .filter(Boolean)
           .join(" "),
@@ -108,23 +166,35 @@ export function codexApproval(docs: ParsedDocument[]): RawFinding[] {
       });
     };
 
-    // What applies by default: the selected profile overrides the top-level keys.
+    // The file's own top-level keys. Codex 0.134 and later ignore the profile selector, so a
+    // selected legacy profile no longer overrides them.
+    const topApproval = setting(d, [], "approval_policy");
+    const topSandbox = sandboxSetting(d, []);
     judge(
-      setting(active, activeBase, "approval_policy") ?? setting(d, [], "approval_policy"),
-      sandboxSetting(active, activeBase) ?? sandboxSetting(d, []),
-      isRecord(active) &&
-        (active.approval_policy !== undefined || sandboxSetting(active, activeBase))
-        ? activeName
-        : undefined,
+      topApproval,
+      topSandbox,
+      profileFile !== undefined ? "profile-file" : "default",
+      profileFile,
     );
+    // Legacy [profiles.<name>] tables: older Codex versions layer them over the top level.
     for (const [name, p] of Object.entries(profiles)) {
-      if (name === activeName || !isRecord(p)) continue;
-      const base: PathSegment[] = ["profiles", name];
-      const approval = setting(p, base, "approval_policy");
-      const sandbox = sandboxSetting(p, base);
-      // Only profiles that themselves switch something off; inherited values are reported once above.
+      if (!isRecord(p)) continue;
+      const pbase: PathSegment[] = ["profiles", name];
+      const approval = setting(p, pbase, "approval_policy");
+      const sandbox = sandboxSetting(p, pbase);
+      // Only profiles that themselves switch something off; inherited values are reported above.
       if (approval?.value !== "never" && sandbox?.value !== NO_SANDBOX) continue;
-      judge(approval ?? setting(d, [], "approval_policy"), sandbox ?? sandboxSetting(d, []), name);
+      const effApproval = approval ?? topApproval;
+      const effSandbox = sandbox ?? topSandbox;
+      const never = effApproval?.value === "never";
+      const noSandbox = effSandbox?.value === NO_SANDBOX;
+      // A profile that switches off nothing beyond the top level adds no risk of its own.
+      if (
+        (!never || topApproval?.value === "never") &&
+        (!noSandbox || topSandbox?.value === NO_SANDBOX)
+      )
+        continue;
+      judge(effApproval, effSandbox, "legacy", name);
     }
   }
   return out;

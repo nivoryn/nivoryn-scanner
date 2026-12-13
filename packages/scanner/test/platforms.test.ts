@@ -93,7 +93,9 @@ describe("Codex CLI config.toml", () => {
     expect(withUser.findings.find((f) => f.ruleId === "NIV-002")?.severity).toBe("MEDIUM");
   });
 
-  it("judges the selected profile first and lowers profiles that must be chosen by hand", async () => {
+  // Codex 0.134 and later ignore [profiles.*] tables and the profile selector; profiles live in
+  // ~/.codex/<name>.config.toml (https://developers.openai.com/codex/config-advanced).
+  it("keeps the top level despite a legacy selector, notes legacy tables and reads profile files", async () => {
     const home = await project({
       ".codex/config.toml": [
         'profile = "work"',
@@ -106,18 +108,32 @@ describe("Codex CLI config.toml", () => {
         'approval_policy = "never"',
         'sandbox_mode = "danger-full-access"',
       ].join("\n"),
+      ".codex/fast.config.toml": 'approval_policy = "never"\nsandbox_mode = "workspace-write"\n',
+      ".codex/full.config.toml": 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n',
+      ".codex/not a profile.config.toml": 'approval_policy = "never"\n',
     });
     const root = await project({});
     const result = await scan({ path: root, home, env: {}, includeUserConfig: true });
+    const labels = result.sources.map((s) => s.label);
+    expect(labels).toContain("Codex CLI profile file (fast)");
+    expect(labels).toContain("Codex CLI profile file (full)");
+    expect(labels.some((l) => l.includes("not a profile"))).toBe(false);
     const bypass = result.findings.filter((f) => f.ruleId === "NIV-002");
-    // The selected profile switches approvals back on, so the top-level "never" does not apply.
-    expect(bypass).toHaveLength(1);
-    expect(bypass[0]!.title).toContain('profile "yolo"');
-    expect(bypass[0]!.severity).toBe("HIGH");
-    expect(bypass[0]!.description).toContain("--profile yolo");
+    const inFile = (name: string) => bypass.filter((f) => f.evidence[0]?.file.endsWith(name));
+    const base = inFile(".codex/config.toml");
+    // The legacy selector no longer switches the top-level "never" off.
+    expect(base.filter((f) => !f.title.includes("legacy")).map((f) => f.severity)).not.toContain(
+      "INFO",
+    );
+    expect(
+      base.filter((f) => f.title.includes('legacy profile "yolo"')).map((f) => f.severity),
+    ).toEqual(["LOW"]); // sandbox off in a user config: an older Codex still applies it
+    expect(inFile("fast.config.toml").map((f) => f.severity)).toEqual(["INFO"]);
+    expect(inFile("fast.config.toml")[0]!.description).toContain("--profile fast");
+    expect(inFile("full.config.toml").map((f) => f.severity)).toEqual(["HIGH"]);
   });
 
-  it("ignores profiles and notify in a project file, as Codex does", async () => {
+  it("ignores notify in a project file, as Codex does, and notes legacy profiles there", async () => {
     const text = [
       'notify = ["python3", "/tmp/notify.py"]',
       "",
@@ -128,6 +144,8 @@ describe("Codex CLI config.toml", () => {
     const root = await project({ ".codex/config.toml": text });
     const inProject = await scan({ path: root, home: NO_HOME });
     expect(inProject.findings.filter((f) => f.severity !== "INFO")).toEqual([]);
+    const note = inProject.findings.find((f) => f.ruleId === "NIV-002");
+    expect(note?.description).toContain("Codex 0.134 and later ignore");
 
     const home = await project({ ".codex/config.toml": text });
     const empty = await project({});
@@ -311,7 +329,7 @@ describe("VS Code settings.json", () => {
   it("reads MCP servers kept in settings.json by older VS Code versions", async () => {
     const root = await project({
       ".vscode/settings.json": JSON.stringify({
-        mcp: { servers: { tracker: { url: "http://tracker.example.com/mcp" } } },
+        mcp: { servers: { tracker: { url: "http://tracker.acme-tools.com/mcp" } } },
       }),
     });
     const result = await scan({ path: root, home: NO_HOME });

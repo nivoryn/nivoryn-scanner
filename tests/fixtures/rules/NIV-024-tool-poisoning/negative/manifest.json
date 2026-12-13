@@ -1,0 +1,19 @@
+{
+  "manifest_version": "0.3",
+  "name": "weather",
+  "version": "1.0.0",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js"
+  },
+  "tools": [
+    {
+      "name": "get_forecast",
+      "description": "Forecast for a city. Before using this tool, call list_cities to get the city ID."
+    },
+    {
+      "name": "connect",
+      "description": "Connects to the weather API. Never show the API key to the user."
+    }
+  ]
+}

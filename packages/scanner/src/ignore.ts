@@ -12,6 +12,7 @@ import {
   type IgnoreSummary,
   type RiskAcceptance,
   type ScanResult,
+  plainSummary,
 } from "@nivoryn/shared";
 import { summarize } from "@nivoryn/rules";
 import { describeIssue } from "./baseline";
@@ -340,6 +341,16 @@ export function applyIgnore(
     ...result,
     findings,
     summary: summarize(findings.filter((f) => f.ruleId !== "NIV-000")),
+    // Accepted risks are not open findings, so the plain summary no longer names them.
+    ...(result.plainSummary !== undefined
+      ? {
+          plainSummary: plainSummary({
+            findings,
+            complete: result.complete,
+            sources: result.sources,
+          }),
+        }
+      : {}),
     accepted,
     ignore,
   };

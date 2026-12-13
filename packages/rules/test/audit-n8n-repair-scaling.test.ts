@@ -327,10 +327,15 @@ describe("the same shapes give the expected findings", () => {
     ]);
   });
 
-  it("c09: the schedule bypasses the first approval; it reaches the later ones itself", () => {
-    // "sch" -> s0 -> a1: a trigger that reaches an approval may split around it on purpose.
+  it("c09: the schedule bypasses every approval: it is wired straight to each send", () => {
+    // "sch" -> s0 -> a1 reaches the later approvals too, but "sch" -> s1 is a direct edge with no
+    // IF, Switch or Filter on it, so nothing splits there: every scheduled item sends unapproved
+    // (recall 13 Dec 2026). A trigger that splits around an approval through a decision node is
+    // still left alone.
     expect(byRule("c09", 3, "n8nApprovalGaps")).toEqual([
       '"s0" also runs from trigger "sch" without approval "a0"',
+      '"s1" also runs from trigger "sch" without approval "a1"',
+      '"s2" also runs from trigger "sch" without approval "a2"',
     ]);
   });
 });

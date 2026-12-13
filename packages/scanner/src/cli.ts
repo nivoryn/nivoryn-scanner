@@ -1,12 +1,13 @@
 import { Command, Option } from "commander";
-import { readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import {
   plainText,
   reviewAnnotationsSchema,
   scanResultSchema,
   SEVERITIES,
   SEVERITY_RANK,
+  type RuleMetadata,
   type ScanResult,
   type Severity,
   type ReviewAnnotations,
@@ -36,6 +37,7 @@ import { printable, renderTerminal } from "./terminal";
 import { scanContext } from "./context";
 import { PROJECT_CANDIDATES, SUPPORTED_SOURCES_DESCRIPTION } from "./discovery";
 import { VERSION } from "./version";
+import { parsePin, planFixes, unifiedDiff, writeChanges, type Pin } from "./fix";
 
 type Format = "terminal" | "json" | "sarif" | "html" | "pdf";
 
@@ -74,12 +76,59 @@ function clientLabels(
 export interface CliIO {
   stdout: (s: string) => void;
   stderr: (s: string) => void;
+  /** True when stdout is a terminal (colours are then on by default). Absent: not a terminal. */
+  isTTY?: boolean;
+  /** Environment read for NO_COLOR, FORCE_COLOR and TERM. Default: process.env. */
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Set when a reader of the output went away (`nivoryn scan | head`): later output is dropped, so the
+ * scan ends quietly with the exit code it would have had, not with a stack trace.
+ */
+export const brokenPipes = { stdout: false, stderr: false };
+
+/**
+ * Handle EPIPE on an output stream: call `onBroken` instead of crashing. Any other stream error is
+ * thrown as before.
+ */
+export function guardBrokenPipe(
+  stream: { on(event: "error", listener: (err: NodeJS.ErrnoException) => void): unknown },
+  onBroken: () => void,
+): void {
+  stream.on("error", (err) => {
+    if (err.code === "EPIPE") onBroken();
+    else throw err;
+  });
 }
 
 const defaultIO: CliIO = {
-  stdout: (s) => process.stdout.write(s),
-  stderr: (s) => process.stderr.write(s),
+  stdout: (s) => {
+    if (!brokenPipes.stdout) process.stdout.write(s);
+  },
+  stderr: (s) => {
+    if (!brokenPipes.stderr) process.stderr.write(s);
+  },
+  isTTY: process.stdout.isTTY === true,
 };
+
+/**
+ * Whether terminal output is coloured. --color / --no-color decide when given; otherwise
+ * FORCE_COLOR (other than "0" or "false") turns colours on, NO_COLOR (non-empty) or TERM=dumb
+ * turns them off, and else they are on only when the report goes to a terminal.
+ */
+export function useColor(
+  flag: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+  toTerminal: boolean,
+): boolean {
+  if (flag !== undefined) return flag;
+  const force = env.FORCE_COLOR;
+  if (force !== undefined) return force !== "0" && force.toLowerCase() !== "false";
+  if (env.NO_COLOR) return false;
+  if (env.TERM === "dumb") return false;
+  return toTerminal;
+}
 
 async function emit(
   format: Format,
@@ -92,7 +141,11 @@ async function emit(
   client?: ClientLabels,
 ) {
   if (format === "terminal") {
-    io.stdout(renderTerminal(result, { color, verbose }) + "\n");
+    const text = renderTerminal(result, { color, verbose }) + "\n";
+    if (output) {
+      await writeFile(resolve(output), text, "utf8");
+      io.stderr(`Terminal report written to ${printable(output, 200)}\n`);
+    } else io.stdout(text);
     return;
   }
   if (format === "json" || format === "sarif") {
@@ -221,6 +274,7 @@ export function buildProgram(
     .option("--device <label>", "label the result with a device name (or NIVORYN_DEVICE)")
     .option("--team <name>", "label the result with a team name (or NIVORYN_TEAM)")
     .option("--verbose", "show evidence and remediation in terminal output", false)
+    .option("--color", "colour the terminal output even when it is not a terminal")
     .option("--no-color", "disable colours")
     .action(
       async (opts: {
@@ -239,7 +293,7 @@ export function buildProgram(
         device?: string;
         team?: string;
         verbose: boolean;
-        color: boolean;
+        color?: boolean;
       }) => {
         const client = clientLabels(opts, opts.format);
         const now = new Date();
@@ -279,7 +333,11 @@ export function buildProgram(
           undefined,
           opts.output,
           io,
-          opts.color && !process.env.NO_COLOR,
+          useColor(
+            opts.color,
+            io.env ?? process.env,
+            opts.format === "terminal" && !opts.output && io.isTTY === true,
+          ),
           opts.verbose,
           client,
         );
@@ -308,6 +366,79 @@ export function buildProgram(
         }
       },
     );
+
+  program
+    .command("fix")
+    .description(
+      "safe autofix: move literal MCP credentials to environment variables, remove bypassPermissions, pin packages you name (dry run unless --write)",
+    )
+    .option("-p, --path <dir>", "project directory", process.cwd())
+    .option("--write", "apply the changes (default: only print the diff)", false)
+    .option(
+      "--pin <package@version>",
+      "pin an unpinned MCP package to this exact version (repeatable); never guessed",
+      (value: string, prev: string[]) => [...prev, value],
+      [] as string[],
+    )
+    .action(async (opts: { path: string; write: boolean; pin: string[] }) => {
+      const pins: Pin[] = opts.pin.map((spec) => {
+        try {
+          return parsePin(spec);
+        } catch (err) {
+          throw new ScanError((err as Error).message);
+        }
+      });
+      const root = resolve(opts.path);
+      // As `nivoryn scan` reports it: risks accepted in the project's ignore file are left alone.
+      const ignore = await loadIgnoreFile(join(root, IGNORE_FILE_NAME), { optional: true });
+      const scanForFix = async () => {
+        const r = await scan({ path: root });
+        return ignore ? applyIgnore(r, ignore, IGNORE_FILE_NAME, new Date()) : r;
+      };
+      const before = await scanForFix();
+      const plan = await planFixes(root, before, pins);
+      const out: string[] = [];
+      out.push(
+        opts.write
+          ? "nivoryn fix: applying the changes below."
+          : "nivoryn fix: dry run, nothing is written. Run again with --write to apply.",
+        "",
+      );
+      if (plan.changes.length === 0) out.push("Nothing to fix automatically.", "");
+      for (const c of plan.changes) out.push(unifiedDiff(c));
+      for (const c of plan.changes) {
+        for (const n of c.notes) out.push(`  ${printable(c.file, 200)}: ${n}`);
+        if (c.rotate)
+          out.push(
+            `  ! ${printable(c.file, 200)}: rotate this key: it was stored in the file (and may still be in its git history).`,
+          );
+      }
+      if (plan.skipped.length) {
+        out.push("", "Not changed:");
+        for (const s of plan.skipped)
+          out.push(`  ${printable(s.file, 200)}: ${s.what}: ${printable(s.reason, 600)}`);
+      }
+      for (const p of plan.unusedPins)
+        out.push(
+          `  --pin ${printable(p.name, 120)}: no unpinned use of this package was found in a file nivoryn fix edits.`,
+        );
+      if (opts.write && plan.changes.length) {
+        const { written, changedSince, failed } = await writeChanges(plan, root);
+        out.push("");
+        for (const f of written) out.push(`Wrote ${printable(f, 200)}.`);
+        for (const f of changedSince)
+          out.push(`Not written: ${printable(f, 200)} changed while nivoryn fix was running.`);
+        for (const f of failed)
+          out.push(`Not written: ${printable(f.file, 200)} (${printable(f.reason, 40)}).`);
+        // A change that was planned but not written must not look like success.
+        if (changedSince.length || failed.length) state.exitCode = 1;
+        const after = await scanForFix();
+        const line = (r: ScanResult) =>
+          `${SEVERITIES.map((sev) => `${sev} ${r.summary.counts[sev]}`).join(" · ")} (${r.summary.total} finding${r.summary.total === 1 ? "" : "s"})`;
+        out.push("", `Before: ${line(before)}`, `After:  ${line(after)}`);
+      }
+      io.stdout(out.join("\n") + "\n");
+    });
 
   program
     .command("report")
@@ -432,7 +563,15 @@ export function buildProgram(
           ...(opts.acceptedBy !== undefined ? { acceptedBy: opts.acceptedBy } : {}),
         };
         const path = opts.ignoreFile ?? join(resolve(opts.path), IGNORE_FILE_NAME);
-        const file = await addIgnoreEntry(path, entry);
+        const folder = await stat(dirname(resolve(path))).catch(() => null);
+        if (!folder?.isDirectory())
+          throw new ScanError(
+            `${opts.ignoreFile !== undefined ? "Folder of the ignore file" : "Project directory"} ${printable(opts.ignoreFile !== undefined ? dirname(resolve(path)) : opts.path, 200)} does not exist.`,
+          );
+        const file = await addIgnoreEntry(path, entry).catch((err: NodeJS.ErrnoException) => {
+          if (err instanceof ScanError || !err.code) throw err;
+          throw new ScanError(`${printable(path, 200)} could not be written (${err.code}).`);
+        });
         io.stdout(
           `Added entries[${file.entries.length - 1}] (${entry.rule}, expires ${entry.expires}) to ${printable(path, 200)}.\n`,
         );
@@ -487,7 +626,7 @@ export function buildProgram(
     )
     .option("--json", "output as JSON", false)
     .action((id: string, opts: { json: boolean }) => {
-      const rule = findRule(id);
+      const rule = findRule(id) ?? (isDiagnosticId(id) ? { meta: DIAGNOSTIC_META } : undefined);
       if (!rule) {
         io.stderr(
           `nivoryn: unknown rule ${printable(id, 40)}. Run "nivoryn rules" for the list (NIV-001 to ${BUILTIN_RULES[BUILTIN_RULES.length - 1]!.meta.id}).\n`,
@@ -516,7 +655,7 @@ export function buildProgram(
         ...wrap(m.remediation),
         "",
         "Checks these files",
-        ...wrap(m.appliesTo.join(", ")),
+        ...wrap(m.appliesTo.length ? m.appliesTo.join(", ") : "Every file the scan discovers."),
       ];
       if (m.standards) {
         out.push("", "Standards (a mapping, not a certification)");
@@ -547,6 +686,24 @@ export function buildProgram(
     .action(() => io.stdout(`nivoryn ${VERSION}\n`));
 
   return program;
+}
+
+/** NIV-000 is not a rule but the diagnostic for what the scan could not evaluate. */
+export const DIAGNOSTIC_META: RuleMetadata = {
+  id: "NIV-000",
+  name: "Configuration not evaluated",
+  defaultSeverity: "INFO",
+  description:
+    "Not a rule: a diagnostic the scanner adds when a discovered file could not be evaluated (invalid, unreadable, too large, not a regular file, a link outside the project, or past a file limit), when a rule stopped with an internal error on a file, or when a file has more findings than a report lists. The scan is then marked incomplete, and --fail-on fails unless --allow-incomplete is given.",
+  risk: "Any risky settings in a file that was not evaluated are unknown. Treat it as unreviewed, not as safe.",
+  remediation:
+    "Fix the file (or its permissions) and scan again, pass files past a limit with --file, or review the file manually. NIV-000 cannot be accepted in the ignore file.",
+  method: "static",
+  appliesTo: [],
+};
+
+function isDiagnosticId(input: string): boolean {
+  return /^\s*(?:niv-?)?0{1,3}\s*$/i.test(input);
 }
 
 /** "NIV-010", "niv-010", "NIV-10", "niv10" or "10" find NIV-010. */
@@ -599,6 +756,18 @@ export async function runCli(argv: string[], io: CliIO = defaultIO): Promise<num
   if (argv[0] === "team") return runTeamCommand(argv.slice(1), io);
   const state = { exitCode: 0 };
   const program = buildProgram(io, state);
+  // `scan` is the default command and takes no arguments, so a word that is not a command is a typo.
+  const first = argv[0];
+  if (first !== undefined && !first.startsWith("-")) {
+    const known = new Set(["help"]);
+    for (const c of program.commands) for (const n of [c.name(), ...c.aliases()]) known.add(n);
+    if (!known.has(first)) {
+      io.stderr(
+        `nivoryn: unknown command ${printable(first, 40)}. Commands: ${[...known].filter((n) => n !== "help").join(", ")}; run "nivoryn --help" for details.\n`,
+      );
+      return 2;
+    }
+  }
   try {
     await program.parseAsync(argv, { from: "user" });
     return state.exitCode;

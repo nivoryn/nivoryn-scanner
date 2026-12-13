@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { ScanResult } from "@nivoryn/shared";
 import { discover, displayPath } from "./discovery";
+import { decodeText } from "./parse";
 import { followImports, type Importer } from "./imports";
 import {
   evaluateSources,
@@ -24,12 +25,21 @@ async function readBounded(path: string): Promise<Buffer | "too-large" | "not-a-
     const st = await fh.stat();
     if (!st.isFile()) return "not-a-file";
     if (st.size > MAX_FILE_BYTES) return "too-large";
-    const buf = Buffer.alloc(MAX_FILE_BYTES + 1);
+    // Sized to the file (plus one byte to notice growth), not to the limit: a scan reads hundreds of
+    // agent-code files, and a 5 MB buffer for each was most of the scan's time. A file that grows
+    // while it is read gets a larger buffer, up to the limit.
+    let buf = Buffer.alloc(Math.min(st.size + 1, MAX_FILE_BYTES + 1));
     let n = 0;
-    while (n < buf.length) {
+    for (;;) {
       const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
       if (bytesRead === 0) break;
       n += bytesRead;
+      if (n === buf.length) {
+        if (buf.length > MAX_FILE_BYTES) break;
+        const bigger = Buffer.alloc(Math.min(buf.length * 2, MAX_FILE_BYTES + 1));
+        buf.copy(bigger, 0, 0, n);
+        buf = bigger;
+      }
     }
     return n > MAX_FILE_BYTES ? "too-large" : buf.subarray(0, n);
   } finally {
@@ -37,22 +47,7 @@ async function readBounded(path: string): Promise<Buffer | "too-large" | "not-a-
   }
 }
 
-/**
- * Text of a configuration file. Editors on Windows save JSON with a byte-order mark or as UTF-16
- * (PowerShell 5 `Out-File`); clients read those files, so the scanner must read them too.
- */
-export function decodeText(buf: Buffer): string {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe)
-    return buf.subarray(2).toString("utf16le");
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    // UTF-16 big-endian: swap each byte pair and decode as little-endian.
-    const even = buf.subarray(2, 2 + ((buf.length - 2) & ~1));
-    return Buffer.from(even).swap16().toString("utf16le");
-  }
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf)
-    return buf.subarray(3).toString("utf8");
-  return buf.toString("utf8");
-}
+export { decodeText };
 
 /** Memory files whose `@path` imports Claude Code loads (Claude Code docs, "Import additional files"). */
 const MEMORY_FILES = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md"];
@@ -131,6 +126,7 @@ export async function scan(opts: ScanOptions = {}): Promise<ScanResult> {
       source: f.source,
       probe: f.probe,
       onlyIfRelevant: f.onlyIfRelevant,
+      ...(f.skillFiles ? { skillFiles: f.skillFiles } : {}),
       text: outcome.text,
     });
     const file = { absPath: f.absPath, source: f.source, text: outcome.text };

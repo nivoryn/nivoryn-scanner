@@ -29,7 +29,7 @@
           0
         ],
         "parameters": {
-          "command": "deploy.sh"
+          "command": "=deploy.sh {{ $json.version }}"
         }
       }
     ],

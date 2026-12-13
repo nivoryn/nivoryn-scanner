@@ -3,6 +3,24 @@ import { jsonNestingDepth, MAX_JSON_DEPTH, type ConfigSource } from "@nivoryn/sh
 import type { ParsedDocument } from "@nivoryn/rules";
 import { lineAt } from "@nivoryn/rules";
 import { parseToml } from "./toml";
+import { keyLine, readYamlFrontmatter, scalarText } from "./frontmatter";
+
+/**
+ * Text of a configuration file. Editors on Windows save JSON with a byte-order mark or as UTF-16
+ * (PowerShell 5 `Out-File`); clients read those files, so the scanner must read them too.
+ */
+export function decodeText(buf: Buffer): string {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe)
+    return buf.subarray(2).toString("utf16le");
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    // UTF-16 big-endian: swap each byte pair and decode as little-endian.
+    const even = buf.subarray(2, 2 + ((buf.length - 2) & ~1));
+    return Buffer.from(even).swap16().toString("utf16le");
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf)
+    return buf.subarray(3).toString("utf8");
+  return buf.toString("utf8");
+}
 
 export type ParseOutcome = { ok: true; doc: ParsedDocument } | { ok: false; detail: string };
 
@@ -50,8 +68,42 @@ export function parseTomlDocument(source: ConfigSource, text: string): ParseOutc
   return { ok: true, doc: { source, data: outcome.data, text, lines: outcome.lines } };
 }
 
-/** Parse a Markdown subagent definition with YAML-style frontmatter (simple key: value subset). */
+/**
+ * Parse a Markdown subagent definition with YAML frontmatter. Values are kept as text: a list
+ * becomes its items joined with ", ", and a key with no value (null) is left out. Frontmatter that
+ * is not valid YAML is read line by line (simple key: value subset).
+ */
 export function parseAgentDocument(source: ConfigSource, text: string): ParseOutcome {
+  const fm = readYamlFrontmatter(text);
+  if (fm) {
+    const values: Record<string, string> = Object.create(null);
+    const lines: Record<string, number> = Object.create(null);
+    for (const [key, v] of Object.entries(fm.data)) {
+      let value: string | undefined;
+      if (Array.isArray(v))
+        value = v
+          .map((i) => scalarText(i)?.trim() ?? "")
+          .filter((i) => i !== "")
+          .join(", ");
+      else value = scalarText(v)?.trim();
+      if (value === undefined) continue;
+      values[key] = value;
+      lines[key] = keyLine(fm, key) ?? fm.firstLine;
+    }
+    return {
+      ok: true,
+      doc: {
+        source,
+        data: values,
+        text,
+        frontmatter: { values, lines, bodyStartLine: fm.firstLine + fm.lines.length + 1 },
+      },
+    };
+  }
+  return parseAgentDocumentLines(source, text);
+}
+
+function parseAgentDocumentLines(source: ConfigSource, text: string): ParseOutcome {
   const values: Record<string, string> = Object.create(null);
   const lines: Record<string, number> = Object.create(null);
   const all = text.split(/\r?\n/);

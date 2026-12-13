@@ -1,6 +1,8 @@
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import {
   createAssessmentId,
   neutralizeText,
+  plainSummary,
   REPORT_SCHEMA_VERSION,
   type Finding,
   type ScanResult,
@@ -9,19 +11,19 @@ import {
 import {
   inventoryOf,
   isN8nWorkflowData,
+  isToolListData,
   runRules,
   summarize,
   type ImportedBy,
   type ParsedDocument,
+  type SkillFile,
 } from "@nivoryn/rules";
 import { parseInstructionDocument } from "./instructions";
+import { languageOf, lexCode } from "@nivoryn/rules";
 import type { ConfigSource } from "@nivoryn/shared";
-import {
-  classifyVirtualPath,
-  mentionsAgentSettings,
-  SUPPORTED_SOURCES_DESCRIPTION,
-} from "./candidates";
+import { classifyVirtualPath, isRelevantText, SUPPORTED_SOURCES_DESCRIPTION } from "./candidates";
 import { parseAgentDocument, parseJsonDocument, parseTomlDocument } from "./parse";
+import { parseYamlDocument } from "./yaml";
 
 export { classifyVirtualPath };
 import { VERSION } from "./version";
@@ -50,7 +52,7 @@ export const NOT_CHECKED = [
   "Network egress controls enforced outside the configuration (proxies, firewalls, sandboxes).",
   "Managed / enterprise policy files and command-line flags passed when the agent is launched.",
   "Whether configuration files containing secrets are committed to version control.",
-  "Agent frameworks not listed as supported (e.g. LangChain, CrewAI, OpenAI Agents SDK).",
+  "Agent source code beyond a short list of framework settings: in Python and JavaScript/TypeScript files that import an agent framework or model SDK, only shell and code-execution tools, permission bypasses and hardcoded keys are looked for. Custom tools, data flow, other languages, files over 1 MB and imports after the first 64 KB of a file are not analysed.",
   "The meaning of instruction files (AGENTS.md, CLAUDE.md, rules, skills): they are checked for hidden characters, and commands and skills for the tools their allowed-tools pre-approve, not for what their visible text tells the agent to do.",
   "Shell commands a Claude Code command or skill runs when it is invoked (!`command` lines in its text).",
   "Codex CLI command rules (.codex/rules/*.rules), requirements.toml and command-line flags such as --dangerously-bypass-approvals-and-sandbox.",
@@ -76,6 +78,8 @@ export interface SourceText {
   onlyIfRelevant?: boolean;
   /** Set for a file read because a memory file imports it with `@path`. */
   importedBy?: ImportedBy;
+  /** For a SKILL.md: files in its folder that cannot be read as text (listed, never run). */
+  skillFiles?: SkillFile[];
 }
 
 interface EvaluateContext {
@@ -88,16 +92,63 @@ interface EvaluateContext {
 function parseSource(entry: SourceText): ReturnType<typeof parseJsonDocument> | "drop" {
   const text = entry.text ?? "";
   if (entry.source.kind === "claude-code-agent") return parseAgentDocument(entry.source, text);
-  if (entry.source.kind === "codex-config") return parseTomlDocument(entry.source, text);
+  if (entry.source.kind === "codex-config" || entry.source.kind === "gemini-command")
+    return parseTomlDocument(entry.source, text);
+  if (entry.source.kind === "continue-mcp" || entry.source.kind === "goose-config")
+    return parseYamlDocument(entry.source, text);
   // Instruction files are plain text: there is nothing to parse and nothing that can fail.
-  if (entry.source.kind === "agent-instructions")
-    return { ok: true, doc: parseInstructionDocument(entry.source, text, entry.importedBy) };
-  const outcome = parseJsonDocument(entry.source, text, {
-    allowArray: entry.source.kind === "n8n-workflow",
-  });
-  if (entry.source.kind === "n8n-workflow") {
-    if (outcome.ok && isN8nWorkflowData(outcome.doc.data)) return outcome;
+  if (entry.source.kind === "agent-instructions") {
+    const doc = parseInstructionDocument(entry.source, text, entry.importedBy);
+    if (entry.skillFiles) doc.skillFiles = entry.skillFiles;
+    return { ok: true, doc };
+  }
+  // Agent source code: lexed into code, comments and string literals; nothing is run or imported.
+  if (entry.source.kind === "agent-code")
+    return {
+      ok: true,
+      doc: {
+        source: entry.source,
+        data: lexCode(text, languageOf(entry.source.displayPath) ?? "python"),
+        text,
+      },
+    };
+  // A skill's helper script is read as text; nothing in it is parsed or run.
+  if (entry.source.kind === "skill-script")
+    return { ok: true, doc: { source: entry.source, data: null, text } };
+  const probedJson = entry.source.kind === "n8n-workflow" || entry.source.kind === "mcp-tool-list";
+  const outcome = parseJsonDocument(entry.source, text, { allowArray: probedJson });
+  if (probedJson) {
+    // Probed JSON is recognised by its shape, whatever the file is called: an n8n export first,
+    // then a list of MCP tool definitions. Anything else is dropped (or reported when explicit).
+    if (outcome.ok && isN8nWorkflowData(outcome.doc.data)) {
+      if (entry.source.kind === "n8n-workflow") return outcome;
+      const source = {
+        ...entry.source,
+        kind: "n8n-workflow" as const,
+        label: "n8n workflow export",
+      };
+      return { ok: true, doc: { ...outcome.doc, source } };
+    }
+    if (outcome.ok && isToolListData(outcome.doc.data)) {
+      if (entry.source.kind === "mcp-tool-list") return outcome;
+      const source = {
+        ...entry.source,
+        kind: "mcp-tool-list" as const,
+        label: entry.source.label.endsWith("(explicit)")
+          ? "MCP tool list (explicit)"
+          : "MCP tool list",
+      };
+      return { ok: true, doc: { ...outcome.doc, source } };
+    }
     if (entry.probe) return "drop";
+    if (entry.source.kind === "mcp-tool-list")
+      return outcome.ok
+        ? {
+            ok: false,
+            detail:
+              "Not a recognised MCP tool list (no tools array with named tools). The file was not evaluated.",
+          }
+        : outcome;
     return outcome.ok
       ? {
           ok: false,
@@ -120,7 +171,54 @@ function isJsonText(text: string): boolean {
     JSON.parse(text);
     return true;
   } catch {
-    return false;
+    // JSON with comments or trailing commas, as the scanner itself reads it (a commented
+    // tsconfig.json next to the exports): valid, just not a workflow.
+    try {
+      const errors: ParseError[] = [];
+      parseJsonc(text, errors, { allowTrailingComma: true });
+      return errors.length === 0;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** The frontmatter name and description of a SKILL.md, read leniently (one-line values only). */
+function skillFrontmatter(text: string): { name: string; description: string } {
+  const out = { name: "", description: "" };
+  if (!/^---\r?\n/.test(text)) return out;
+  const end = text.indexOf("\n---", 3);
+  const head = text.slice(0, end === -1 ? 4000 : Math.min(end, 8000));
+  for (const line of head.split("\n")) {
+    const m = /^(name|description)[ \t]*:[ \t]*(.*)$/.exec(line.trim());
+    if (m) out[m[1] as "name" | "description"] = m[2]!.replace(/^["']|["']$/g, "").slice(0, 500);
+  }
+  return out;
+}
+
+/**
+ * Give each skill helper script the name and description of the skill it belongs to (the SKILL.md
+ * in the nearest folder above it), so a rule can tell whether what the script touches is the
+ * skill's job.
+ */
+function attachSkills(documents: ParsedDocument[]): void {
+  const skills = new Map<string, { name: string; description: string; file: string }>();
+  for (const d of documents) {
+    const p = d.source.displayPath.replace(/\\/g, "/");
+    if (d.source.kind === "agent-instructions" && p.endsWith("/SKILL.md"))
+      skills.set(p.slice(0, -"/SKILL.md".length), { ...skillFrontmatter(d.text), file: p });
+  }
+  for (const d of documents) {
+    if (d.source.kind !== "skill-script") continue;
+    let dir = d.source.displayPath.replace(/\\/g, "/");
+    for (let cut = dir.lastIndexOf("/"); cut > 0; cut = dir.lastIndexOf("/")) {
+      dir = dir.slice(0, cut);
+      const skill = skills.get(dir);
+      if (skill) {
+        d.skill = skill;
+        break;
+      }
+    }
   }
 }
 
@@ -136,7 +234,7 @@ export function evaluateSources(entries: SourceText[], ctx: EvaluateContext): Sc
     }
     // A leading byte-order mark (uploaded or pasted text) is not part of the content.
     if (entry.text?.charCodeAt(0) === 0xfeff) entry = { ...entry, text: entry.text.slice(1) };
-    if (entry.onlyIfRelevant && !mentionsAgentSettings(entry.text ?? "")) continue;
+    if (entry.onlyIfRelevant && !isRelevantText(entry.source.kind, entry.text ?? "")) continue;
     let outcome: ReturnType<typeof parseSource>;
     try {
       outcome = parseSource(entry);
@@ -158,12 +256,14 @@ export function evaluateSources(entries: SourceText[], ctx: EvaluateContext): Sc
     }
     if (outcome.ok) {
       documents.push(outcome.doc);
-      sources.push({ ...entry.source, status: "parsed" });
+      // The kind can change with the shape (a probed JSON file that is a tool list).
+      sources.push({ ...outcome.doc.source, status: "parsed" });
     } else {
       sources.push({ ...entry.source, status: "parse_error", detail: outcome.detail });
     }
   }
 
+  attachSkills(documents);
   const { findings, coverage, failures, truncated } = runRules({
     documents,
     includeUserConfig: ctx.includeUserConfig,
@@ -245,6 +345,11 @@ export function evaluateSources(entries: SourceText[], ctx: EvaluateContext): Sc
     findings: [...findings, ...diagnostics, ...extra],
     coverage,
     summary: summarize(findings),
+    plainSummary: plainSummary({
+      findings,
+      complete: incomplete.length === 0 && failures.length === 0,
+      sources,
+    }),
     notChecked,
     limitations: LIMITATIONS,
     inventory: safeInventory(documents),

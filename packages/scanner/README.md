@@ -2,7 +2,7 @@
 
 **Every AI action must earn permission.**
 
-Local-first security scanner for AI agent configurations: Claude Code, Codex CLI, Gemini CLI, VS Code, Cursor, Claude Desktop, other MCP clients and n8n workflow exports. It also checks agent instruction files (AGENTS.md, CLAUDE.md, rules files) for hidden text. It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets — and explains each one with evidence and a fix.
+Local-first security scanner for AI agent configurations: Claude Code and its plugins, Codex CLI, Gemini CLI, VS Code (including tasks that run when a folder opens), Cursor, opencode, Zed, Claude Desktop, other MCP clients and n8n workflow exports. It also checks agent instruction files (AGENTS.md, CLAUDE.md, rules files) for hidden text. It finds risky permissions — unrestricted shell, bypassed approvals, broad filesystem access, credential paths, unpinned packages, risky server launch commands, exposed secrets — and explains each one with evidence and a fix.
 
 - Runs locally. No telemetry, no network requests, no uploads.
 - Never executes MCP servers or commands found in configuration.
@@ -18,6 +18,7 @@ npx nivoryn scan --fail-on high        # CI: exit 1 on HIGH or CRITICAL
 npx nivoryn scan --fail-on high --baseline nivoryn-baseline.json  # ... only if new since the baseline
 npx nivoryn scan --include-user-config # also ~/.claude, Claude Desktop, Cursor
 npx nivoryn rules                      # what is checked
+npx nivoryn fix                        # safe autofix, dry run (--write applies)
 npx nivoryn report -s scan.json --client "Acme Ltd" --prepared-by "Your Agency" -o acme.html
 ```
 
@@ -25,7 +26,48 @@ To scan a repository you do not trust, run `npx` from a neutral folder with `--p
 (`cd ~ && npx nivoryn scan --path /path/to/repo`): inside the repository, its own `.npmrc` and
 `node_modules` decide which package `npx` runs. The scanner never runs anything it finds.
 
+Terminal, HTML and JSON output start with a short summary in plain English (at most five
+sentences, such as "An agent here can run any shell command without asking."), built from the
+findings by a fixed table, not by AI. In JSON it is `plainSummary` (a list of strings); `summary`
+keeps the counts.
+
 Exit codes: `0` completed · `1` `--fail-on` met · `2` scan failed (or the `--baseline` file is missing or invalid).
+
+## Safe autofix: `nivoryn fix`
+
+`nivoryn fix` makes a few mechanical fixes and nothing else. By default it is a dry run: it prints
+a unified diff of what it would change and exits 0. `--write` applies the changes, scans again and
+prints the counts before and after.
+
+```bash
+npx nivoryn fix                                  # dry run: show the diff
+npx nivoryn fix --write                          # apply it
+npx nivoryn fix --pin @playwright/mcp@0.0.41     # also pin this package to this exact version
+```
+
+- **A literal key in an MCP server's `env` or `headers`** (NIV-011 at HIGH or CRITICAL) becomes an
+  environment-variable reference, and you are told to rotate the key: it was stored in the file.
+  Only for clients whose documentation says they expand variables: Claude Code `.mcp.json`
+  (`${VAR}`), VS Code `.vscode/mcp.json` and Cursor `.cursor/mcp.json` (`${env:VAR}`), Gemini CLI
+  `.gemini/settings.json` (`${VAR}`), and Codex `.codex/config.toml` (the key moves from `env` to
+  `env_vars`, so Codex forwards it from its environment). Claude Desktop does not expand variables,
+  so its file is not changed; the output says why. The key's value is never printed, not even in
+  the diff.
+- **`"defaultMode": "bypassPermissions"`** in `.claude/settings.json` or
+  `.claude/settings.local.json` is removed.
+- **Version pins** only with `--pin <package>@<version>`; a version is never guessed. Only the
+  package argument itself is changed, and only for runners that read `pkg@version` (npx, bunx,
+  pnpm/yarn dlx, npm exec, uvx); docker and pipx entries are listed for you to pin by hand.
+
+Two different keys never get the same variable name (the second becomes `<SERVER>_<KEY>`). Risks
+accepted in `.nivoryn-ignore.json` are left alone. A file with a second hard link is not changed,
+and a file is written through a temporary file that replaces it, so a failed write leaves the old
+file. `--write` exits 1 if a planned change could not be written.
+
+Everything else in the file stays byte for byte the same (comments, order, indentation, line
+endings): each fix is a small edit at the position of the parsed value, and the edited file is
+parsed again and checked before it is written. Files with a byte-order mark, UTF-16 files and files
+that do not parse are not changed, with the reason. Only project files are changed.
 
 ## Adopting in an existing project: baseline
 

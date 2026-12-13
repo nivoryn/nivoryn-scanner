@@ -17,7 +17,7 @@
   },
   {
    "parameters": {
-    "command": "/opt/deploy.sh"
+    "command": "=/opt/deploy.sh {{ $json.version }}"
    },
    "id": "id-fc3d0109",
    "name": "Run deploy script",

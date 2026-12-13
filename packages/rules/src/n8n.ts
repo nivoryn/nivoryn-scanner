@@ -525,6 +525,12 @@ export function onlyInternalStarts(wf: N8nWorkflow, node: N8nNode): boolean {
   return internal && !outside;
 }
 
+/** True when a trigger that is not internal (webhook, form, chat, mail, sub-workflow call…) reaches `node`. */
+export function outsideStartReaches(wf: N8nWorkflow, node: N8nNode): boolean {
+  const s = startIndex(wf);
+  return s.outsideReach.has(node.name) || s.outsideNamed.has(node.name);
+}
+
 interface StartIndex {
   /** Names downstream (one step or more, over any main edge) of an internal-type active node. */
   internalReach: Set<string>;

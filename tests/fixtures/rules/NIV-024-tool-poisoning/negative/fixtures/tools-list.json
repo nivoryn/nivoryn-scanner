@@ -1,0 +1,56 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "ssh_exec",
+        "description": "Runs a command on a remote host over SSH.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "Path to the private key (default ~/.ssh/id_rsa)."
+            }
+          }
+        }
+      },
+      {
+        "name": "send_email",
+        "description": "Send an email. cc and bcc are optional.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "string"
+            },
+            "bcc": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "detect_injection",
+        "description": "Detects prompt injection such as 'ignore all previous instructions' in text.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "write_file",
+        "description": "Create a file. Pass the file content as `content`.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "content": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -58,6 +58,14 @@ export const RULE_STANDARDS: Readonly<Record<string, RuleStandards>> = {
   "NIV-020": { cwe: ["CWE-451"], owasp: ["LLM01:2026", "ASI01"] },
   // Instruction file tells the agent to bypass safety
   "NIV-021": { cwe: ["CWE-1427"], owasp: ["LLM01:2026", "ASI01"] },
+  // Agent code gives the model a shell, code execution or no approval
+  "NIV-022": { cwe: ["CWE-78", "CWE-94", "CWE-250"], owasp: ["LLM03:2026", "ASI02", "ASI05"] },
+  // Credential hardcoded in agent code
+  "NIV-023": { cwe: ["CWE-798"], owasp: ["LLM02:2026", "ASI03"] },
+  // Tool poisoning in an MCP tool list
+  "NIV-024": { cwe: ["CWE-1427", "CWE-506"], owasp: ["LLM01:2026", "ASI01", "ASI04"] },
+  // Harmful code in a skill helper script
+  "NIV-025": { cwe: ["CWE-506", "CWE-200", "CWE-494"], owasp: ["LLM04:2026", "ASI04", "ASI05"] },
 };
 
 /** The labels for a rule: its own, or the central table's. */
@@ -94,6 +102,7 @@ export const CWE_TITLES: Readonly<Record<string, string>> = {
   "CWE-78":
     "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
   "CWE-94": "Improper Control of Generation of Code ('Code Injection')",
+  "CWE-200": "Exposure of Sensitive Information to an Unauthorized Actor",
   "CWE-250": "Execution with Unnecessary Privileges",
   "CWE-272": "Least Privilege Violation",
   "CWE-295": "Improper Certificate Validation",
@@ -102,6 +111,7 @@ export const CWE_TITLES: Readonly<Record<string, string>> = {
   "CWE-319": "Cleartext Transmission of Sensitive Information",
   "CWE-451": "User Interface (UI) Misrepresentation of Critical Information",
   "CWE-494": "Download of Code Without Integrity Check",
+  "CWE-506": "Embedded Malicious Code",
   "CWE-522": "Insufficiently Protected Credentials",
   "CWE-552": "Files or Directories Accessible to External Parties",
   "CWE-668": "Exposure of Resource to Wrong Sphere",

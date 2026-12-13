@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { plainText, redactText, type ScanContext } from "@nivoryn/shared";
@@ -31,7 +32,9 @@ function label(flag: string, value: string | undefined): string | undefined {
 /** At most `max` bytes of a file, or undefined when it cannot be read. */
 async function readSmall(path: string, max: number): Promise<string | undefined> {
   try {
-    const fh = await open(path, "r");
+    // Non-blocking: a .git, .git/config or gitdir target that is a FIFO must not hang the scan
+    // (opening a FIFO for reading waits for a writer). A regular file reads the same either way.
+    const fh = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     try {
       const st = await fh.stat();
       if (!st.isFile()) return undefined;

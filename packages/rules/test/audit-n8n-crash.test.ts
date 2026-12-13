@@ -29,7 +29,7 @@ function workflow(patch: (nodes: Record<string, Record<string, unknown>>) => voi
     Mail: {
       name: "Mail",
       type: "n8n-nodes-base.gmailTool",
-      parameters: { operation: "send", sendTo: "ops@example.test" },
+      parameters: { operation: "send", sendTo: "={{ $fromAI('to') }}" },
     },
     Ask: {
       name: "Ask",

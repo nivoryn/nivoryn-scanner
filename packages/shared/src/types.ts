@@ -45,7 +45,38 @@ export type SourceKind =
   /** VS Code settings.json (agent auto-approval settings). */
   | "vscode-settings"
   /** Instruction and rules files an agent loads by itself (AGENTS.md, CLAUDE.md, .cursor/rules …). */
-  | "agent-instructions";
+  | "agent-instructions"
+  /** Python, JavaScript or TypeScript source that imports an agent framework or model SDK. */
+  | "agent-code"
+  /** VS Code tasks.json (tasks that run when the folder opens). */
+  | "vscode-tasks"
+  /** Codex CLI hooks.json (lifecycle hooks, same shape as Claude Code's). */
+  | "codex-hooks"
+  /** Cursor hooks.json (version 1: hooks.<event>[] of handlers). */
+  | "cursor-hooks"
+  /** Claude Code plugin: .claude-plugin/plugin.json or the plugin's hooks/hooks.json. */
+  | "claude-code-plugin"
+  /** opencode.json / opencode.jsonc (MCP servers under "mcp"). */
+  | "opencode-config"
+  /** Zed settings.json (MCP servers under "context_servers"). */
+  | "zed-settings"
+  /**
+   * A static list of MCP tool definitions: a saved tools/list response, a DXT/MCPB manifest.json
+   * with a tools array, an MCP registry server.json. Recognised by its shape, never by name alone.
+   */
+  | "mcp-tool-list"
+  /** A helper script in a skill folder (beside SKILL.md). Read as text only; never run. */
+  | "skill-script"
+  /** Kiro hook file (.kiro/hooks/*.json: version v1, hooks[] with a command or agent action). */
+  | "kiro-hooks"
+  /** Gemini CLI custom command (.gemini/commands/**\/*.toml); !{...} blocks run shell commands. */
+  | "gemini-command"
+  /** Continue MCP server block (.continue/mcpServers/*.yaml: a list under "mcpServers"). */
+  | "continue-mcp"
+  /** Goose config.yaml (MCP servers under "extensions"). */
+  | "goose-config"
+  /** Dev container definition (devcontainer.json: lifecycle commands). */
+  | "devcontainer";
 
 export interface ConfigSource {
   /** Path relative to the scan root, or an absolute path with the home directory replaced by "~". */
@@ -219,6 +250,13 @@ export interface ScanResult {
   findings: Finding[];
   coverage: RuleCoverage[];
   summary: ScanSummary;
+  /**
+   * The findings in at most five short sentences of plain English, most severe first ("An agent
+   * here can run any shell command without asking."). Built from a fixed table of rule and evidence
+   * to sentence; the same findings always give the same sentences. Since 0.5.0; absent in older
+   * results. Named so because `summary` already holds the counts.
+   */
+  plainSummary?: string[];
   notChecked: string[];
   limitations: string[];
   /** Present only when the scan was compared with a baseline (`nivoryn scan --baseline`). */

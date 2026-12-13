@@ -27,7 +27,8 @@ export const SECRET_PATTERNS: {
   // ("hooks/ask-before-risky-commands.sh"). Keys glued to a prefix have their own pattern (Context7).
   {
     name: "OpenAI API key",
-    pattern: /(?<![A-Za-z0-9])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g,
+    // "sk-ant-" is an Anthropic key (above), not a second credential of another kind.
+    pattern: /(?<![A-Za-z0-9])sk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g,
   },
   {
     name: "Stripe secret key",
@@ -216,8 +217,19 @@ function truncatedExample(match: string, text: string, end: number): boolean {
 }
 
 export function detectSecretFormats(input: string): string[] {
+  return detectSecretMatches(input).map((m) => m.name);
+}
+
+/**
+ * The first counted match of each credential format in a text, with its offset: the same matches
+ * `detectSecretFormats` counts (documentation placeholders, cut-short examples and ignored contexts
+ * are skipped), for callers that need to say where the credential is.
+ */
+export function detectSecretMatches(
+  input: string,
+): { name: string; index: number; match: string }[] {
   const value = input.length > MAX_SCAN_CHARS ? input.slice(0, MAX_SCAN_CHARS) : input;
-  const found = new Set<string>();
+  const found: { name: string; index: number; match: string }[] = [];
   for (const { name, pattern, ignore } of SECRET_PATTERNS) {
     pattern.lastIndex = 0;
     // A format only counts if at least one match is not an obvious documentation placeholder
@@ -226,12 +238,12 @@ export function detectSecretFormats(input: string): string[] {
       if (PLACEHOLDER_MATCH_RE.test(m[0]) || PROSE_BEARER_RE.test(m[0])) continue;
       if (truncatedExample(m[0], value, m.index + m[0].length)) continue;
       if (ignore?.(value, m.index)) continue;
-      found.add(name);
+      found.push({ name, index: m.index, match: m[0] });
       break;
     }
     pattern.lastIndex = 0;
   }
-  return [...found];
+  return found;
 }
 
 /**
@@ -619,9 +631,53 @@ export function redactArgs(args: string[]): string[] {
  * defence: whatever a rule prints, a value NIV-011 classified as a secret never appears in output.
  */
 export function scrubValues(text: string, values: readonly string[]): string {
-  let out = text;
-  for (const v of values) if (v.length >= 6 && out.includes(v)) out = out.split(v).join(REDACTED);
-  return out;
+  const index = scrubIndex(values);
+  if (index.size === 0 || text.length < SCRUB_MIN) return text;
+  // Every character inside any occurrence of any value is covered; each run of covered
+  // characters becomes one REDACTED, so overlapping values leave no part of either visible.
+  let out = "";
+  let last = 0;
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i + SCRUB_MIN <= text.length; i++) {
+    const hit = index.get(text.slice(i, i + SCRUB_MIN))?.find((v) => text.startsWith(v, i));
+    if (hit === undefined) continue;
+    if (start < 0 || i > end) {
+      if (start >= 0) {
+        out += text.slice(last, start) + REDACTED;
+        last = end;
+      }
+      start = i;
+    }
+    end = Math.max(end, i + hit.length);
+  }
+  if (start < 0) return text;
+  return out + text.slice(last, start) + REDACTED + text.slice(end);
+}
+
+/** Values shorter than this are never scrubbed: too likely to be ordinary text. */
+const SCRUB_MIN = 6;
+const SCRUB_INDEX = new WeakMap<readonly string[], Map<string, string[]>>();
+
+/**
+ * The values to scrub, grouped by their first SCRUB_MIN characters, longest first in each group.
+ * Built once per list, so scrubbing many texts against many values costs a lookup per character
+ * of text, not a search of the text per value (which was quadratic in a file with 90,000 keys).
+ */
+function scrubIndex(values: readonly string[]): Map<string, string[]> {
+  let index = SCRUB_INDEX.get(values);
+  if (index) return index;
+  index = new Map();
+  for (const v of new Set(values)) {
+    if (v.length < SCRUB_MIN) continue;
+    const key = v.slice(0, SCRUB_MIN);
+    const group = index.get(key);
+    if (group) group.push(v);
+    else index.set(key, [v]);
+  }
+  for (const group of index.values()) group.sort((a, b) => b.length - a.length);
+  SCRUB_INDEX.set(values, index);
+  return index;
 }
 
 /** Maximum JSON nesting accepted anywhere. Real agent configs are < 20 levels deep. */

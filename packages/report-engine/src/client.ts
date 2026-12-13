@@ -1,6 +1,6 @@
 import type { Finding, ReviewAnnotations, ScanResult, Severity } from "@nivoryn/shared";
 import { neutralizeText, plainText, redactText, SEVERITIES } from "@nivoryn/shared";
-import { escapeHtml } from "./html";
+import { escapeHtml, inShort } from "./html";
 import { buildReportModel, type ReportModel } from "./model";
 
 /**
@@ -232,6 +232,9 @@ footer{border-top:1px solid var(--line);margin-top:36px;padding:14px 0 40px;colo
   <section id="summary">
     <h2>Summary</h2>
     <p class="lead">${escapeHtml(clientSummary(model, client, preparedBy))}</p>
+    <ul id="in-short">${inShort(model)
+      .map((s) => `<li>${escapeHtml(s)}</li>`)
+      .join("")}</ul>
   </section>
 
   <section id="findings">

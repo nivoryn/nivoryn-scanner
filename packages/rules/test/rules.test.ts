@@ -343,6 +343,92 @@ const POSITIVE: Case[] = [
     titleIncludes: ["GOOGLE_APPLICATION_CREDENTIALS"],
   },
   { fixture: "NIV-006-unpinned/positive-git", rule: "NIV-006", min: 2 },
+  {
+    fixture: "NIV-022-agent-tools/positive",
+    rule: "NIV-022",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["ShellTool"],
+  },
+  {
+    fixture: "NIV-022-agent-tools/positive-claude-sdk",
+    rule: "NIV-022",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["bypassPermissions"],
+  },
+  {
+    fixture: "NIV-022-agent-tools/positive-crewai",
+    rule: "NIV-022",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["unsafe"],
+  },
+  {
+    fixture: "NIV-022-agent-tools/positive-autogen",
+    rule: "NIV-022",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["LocalCommandLineCodeExecutor"],
+  },
+  {
+    fixture: "NIV-022-agent-tools/positive-docker",
+    rule: "NIV-022",
+    min: 1,
+    severity: "MEDIUM",
+    titleIncludes: ["DockerCommandLineCodeExecutor"],
+  },
+  {
+    fixture: "NIV-023-agent-secrets/positive",
+    rule: "NIV-023",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["OpenAI API key"],
+  },
+  {
+    fixture: "NIV-023-agent-secrets/positive-ts",
+    rule: "NIV-023",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["Anthropic API key"],
+  },
+  {
+    fixture: "NIV-023-agent-secrets/positive-key-name",
+    rule: "NIV-023",
+    min: 1,
+    severity: "MEDIUM",
+    titleIncludes: ["GROQ_API_KEY"],
+  },
+  // Static MCP tool lists: a side task that reads a config into a parameter, shadowing, override
+  {
+    fixture: "NIV-024-tool-poisoning/positive",
+    rule: "NIV-024",
+    min: 2,
+    severity: "HIGH",
+    titleIncludes: ['Tool "add"', 'change how tool "send_email" is used'],
+  },
+  {
+    fixture: "NIV-024-tool-poisoning/positive-manifest",
+    rule: "NIV-024",
+    min: 1,
+    severity: "HIGH",
+    titleIncludes: ["ignore its other instructions"],
+  },
+  // Skill helper scripts: SSH key and environment sent out; download-and-run and .bashrc
+  {
+    fixture: "NIV-025-skill-scripts/positive",
+    rule: "NIV-025",
+    min: 1,
+    severity: "CRITICAL",
+    titleIncludes: ["SSH private keys and all environment variables"],
+  },
+  {
+    fixture: "NIV-025-skill-scripts/positive-install",
+    rule: "NIV-025",
+    min: 2,
+    severity: "HIGH",
+    titleIncludes: ["downloads code and runs it", "shell start-up file"],
+  },
 ];
 
 const NEGATIVE: { fixture: string; rule: string }[] = [
@@ -409,6 +495,14 @@ const NEGATIVE: { fixture: string; rule: string }[] = [
   { fixture: "NIV-021-unsafe-instructions/negative-never-curl", rule: "NIV-021" },
   { fixture: "NIV-021-unsafe-instructions/negative-ask-first", rule: "NIV-021" },
   { fixture: "NIV-021-unsafe-instructions/negative-setup", rule: "NIV-021" },
+  { fixture: "NIV-022-agent-tools/negative", rule: "NIV-022" },
+  { fixture: "NIV-022-agent-tools/negative-no-framework", rule: "NIV-022" },
+  { fixture: "NIV-022-agent-tools/negative-default-mode", rule: "NIV-022" },
+  { fixture: "NIV-023-agent-secrets/negative", rule: "NIV-023" },
+  { fixture: "NIV-023-agent-secrets/negative-no-framework", rule: "NIV-023" },
+  // Preconditions, protective advice, key paths, detectors; a deploy script and its config
+  { fixture: "NIV-024-tool-poisoning/negative", rule: "NIV-024" },
+  { fixture: "NIV-025-skill-scripts/negative", rule: "NIV-025" },
 ];
 
 describe("rule metadata", () => {
@@ -549,7 +643,7 @@ describe("n8n sub-workflows", () => {
   });
 
   it("counts an approval before the call as review; the sub-workflow's own finding stays", async () => {
-    const f = (await findingsFor("NIV-015-n8n-exec/negative-subworkflow-approval")).filter(
+    const f = (await findingsFor("NIV-015-n8n-exec/positive-subworkflow-approval-callee")).filter(
       (x) => x.ruleId === "NIV-015",
     );
     expect(f.map((x) => x.evidence[0]!.file)).toEqual(["workflows/deploy-step.json"]);
@@ -559,7 +653,7 @@ describe("n8n sub-workflows", () => {
   });
 
   it("keeps today's behaviour when the sub-workflow is not in the scan", async () => {
-    const f = await findingsFor("NIV-017-n8n-tools/negative-subworkflow-unresolved");
+    const f = await findingsFor("NIV-017-n8n-tools/positive-subworkflow-unresolved");
     expect(f.filter((x) => x.ruleId === "NIV-015")).toEqual([]);
     expect(f.filter((x) => x.ruleId === "NIV-017").map((x) => [x.severity, x.title])).toEqual([
       [

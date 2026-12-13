@@ -152,6 +152,7 @@ export const scanResultSchema = z.object({
     total: z.number(),
     highestSeverity: severity.nullable(),
   }),
+  plainSummary: z.array(z.string().max(500)).max(10).optional(),
   notChecked: z.array(z.string()),
   limitations: z.array(z.string()),
   baseline: z

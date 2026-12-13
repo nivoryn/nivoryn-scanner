@@ -1,6 +1,6 @@
 import pc from "picocolors";
 import type { ScanResult, Severity } from "@nivoryn/shared";
-import { BRAND, neutralizeText, SEVERITIES } from "@nivoryn/shared";
+import { BRAND, neutralizeText, plainSummary, SEVERITIES } from "@nivoryn/shared";
 
 type Colors = ReturnType<typeof pc.createColors>;
 
@@ -59,6 +59,13 @@ export function renderTerminal(
     lines.push(`  ${c.gray("Baseline  ")}  ${printable(b.path, 200)} ${origin}: ${counts}`);
   }
   lines.push("");
+  // A few plain sentences first, for readers who will not read the list of findings.
+  const short = scan.plainSummary ?? plainSummary(scan);
+  if (short.length > 0) {
+    lines.push(`  ${c.bold("In short")}`);
+    for (const sentence of short) lines.push(`   ${printable(sentence, 300)}`);
+    lines.push("");
+  }
 
   if (scan.sources.length === 0) {
     lines.push(`  ${c.yellow("No supported agent configuration files were found.")}`);
@@ -115,7 +122,7 @@ export function renderTerminal(
         );
       if (opts.verbose) {
         for (const ev of f.evidence) lines.push(`            ${c.dim(printable(ev.snippet, 300))}`);
-        lines.push(`            ${c.cyan("Fix:")} ${f.remediation}`);
+        lines.push(`            ${c.cyan("Fix:")} ${printable(f.remediation, 2000)}`);
       }
     }
     if (hidden > 0)

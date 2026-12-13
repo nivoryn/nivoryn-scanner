@@ -1,0 +1,46 @@
+{
+  "name": "nivoryn-mcp",
+  "version": "0.1.0",
+  "mcpName": "io.github.nivoryn/nivoryn-mcp",
+  "description": "MCP server for the nivoryn scanner: scan AI-agent, MCP and n8n configuration on your machine, explain rules, preview safe fixes. Read-only, offline.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "nivoryn-mcp": "dist/server.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "security",
+    "scanner",
+    "claude-code",
+    "n8n"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nivoryn/nivoryn-scanner.git",
+    "directory": "packages/mcp-server"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "@nivoryn/rules": "workspace:*",
+    "@nivoryn/shared": "workspace:*",
+    "tsup": "^8.5.0",
+    "zod": "^4.1.0"
+  }
+}

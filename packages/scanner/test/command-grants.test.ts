@@ -167,6 +167,34 @@ describe("allowed-tools feed the permission checks", () => {
     );
   });
 
+  it("scopes bare Write/Edit in allowed-tools to the command, and keeps broad paths and settings as before", () => {
+    const niv003 = (path: string, content: string) =>
+      scanOne(path, content)
+        .findings.filter((f) => f.ruleId === "NIV-003")
+        .map((f) => `${f.severity} ${f.title}`);
+    const [skill] = scanOne(
+      ".claude/skills/meet/SKILL.md",
+      cmd("name: meet\nallowed-tools: Read, Write, Edit"),
+    ).findings.filter((f) => f.ruleId === "NIV-003");
+    // Precision round 4: alone it is a note; next to a path outside the project it stays LOW.
+    expect(skill).toMatchObject({
+      severity: "INFO",
+      title: 'File changes are auto-approved while /meet runs ("Write")',
+    });
+    expect(skill!.description).toContain("not access to the whole disk");
+    expect(niv003(".claude/commands/y.md", cmd("allowed-tools: Write, Read(~/**)"))).toContain(
+      'LOW File changes are auto-approved while /y runs ("Write")',
+    );
+    // A broad path in a command is still whole-home access.
+    expect(niv003(".claude/commands/x.md", cmd("allowed-tools: Edit(~/**)"))).toEqual([
+      'HIGH Edit access auto-approved for a broad path ("Edit(~/**)")',
+    ]);
+    // Bare Write in settings keeps its finding.
+    expect(
+      niv003(".claude/settings.json", JSON.stringify({ permissions: { allow: ["Write"] } })),
+    ).toEqual(['LOW All file modifications are auto-approved ("Write")']);
+  });
+
   it("narrow grants and plain tool names report nothing", () => {
     const r = scanOne(
       ".claude/commands/commit.md",
