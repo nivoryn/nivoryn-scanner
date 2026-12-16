@@ -50,7 +50,7 @@
     "@nivoryn/rules": "workspace:*",
     "@nivoryn/shared": "workspace:*",
     "@types/js-yaml": "4.0.9",
-    "commander": "^14.0.0",
+    "commander": "^15.1.0",
     "js-yaml": "4.3.2",
     "jsonc-parser": "^3.3.1",
     "picocolors": "^1.1.1",
