@@ -17,7 +17,7 @@
     "scan:example": "pnpm build:cli && node packages/scanner/dist/cli.js scan --path tests/fixtures/projects/risky-agency-project"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^26.6.11",
     "typescript": "~5.9.3",
     "vitest": "^3.2.4"
   }
